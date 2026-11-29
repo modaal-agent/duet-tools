@@ -104,9 +104,12 @@ duet version             # the toolchain version, matching the release tag; work
   its block), and the same checks run in-process as `verify`'s first
   meta-gate: scenario existence, fixture symmetry (listed ⊆ disk, no
   orphans), the module-name mirror pin (which rules apply is derived from
-  the manifest's own per-feature keys and source sets, and from its
-  `kotlinCore:` key: under `kotlinCore: jvm` a `kotlin:`-only feature lives
-  in `src/main` and a multiplatform source set is an error), the presentation
+  the manifest's own per-feature keys and source sets, and from each row's
+  module place: `subtrees/<name>/core` is a multiplatform module and
+  `subtrees/<name>/android/logic` a plain JVM module, and the `kotlinCore:`
+  key decides the places that name no core; in a plain JVM module a
+  `kotlin:`-only feature lives in `src/main` and a multiplatform source set
+  is an error), the presentation
   ledger's entry shape, and — while a feature declares BOTH `swift:` and
   `kotlin:`, during a crossing or permanently on a twins row — declaration
   parity (State fields, and Action/EffectPayload cases by wire name: the
@@ -125,17 +128,23 @@ duet version             # the toolchain version, matching the release tag; work
   anyway). `--chain` scopes to one chain fixture — the CLI finds the test
   sources that mention it (quoted) and runs exactly those, so a chain whose
   participants share no module records mid-migration without an unscoped
-  pass. While any feature is dual-writer (a `swift:` twin plus a Kotlin
-  `scenario:`), unscoped record refuses with the feature named: point that
-  row's `scenario:` at the Swift twin's scenario so one writer remains, or
-  record per feature or per chain (the writer follows the manifest's
-  scenario). With `--feature`, `--platform` must name the language of the
-  feature's scenario, the writer of its fixtures; another value is refused
-  before any fixture is touched. Without `--platform`, a manifest with no
-  `swift:` paths records through Kotlin; otherwise a `--feature` record
-  takes Kotlin when the feature has no `swift:` twin or a `.kt` scenario
-  and Swift when it does not, and an unscoped record runs every Swift root
-  plus one Gradle leg for the rows with no `swift:` twin.
+  pass. Each row's `scenario:` is the writer of its fixtures: an unscoped
+  record runs the Swift package roots of the rows whose scenario is Swift,
+  and one Gradle launch with the lane tasks of the rows whose scenario is
+  Kotlin or which have no Swift package, so a dual row whose Kotlin
+  scenario writes keeps its Swift package out of the Swift leg. Two states
+  are refused, with the feature or chain named, before any fixture is
+  touched: such a row in a Swift package that a Swift-scenario row shares
+  (that package's run would also run the row's own Swift scenario: point
+  the row's `scenario:` at the Swift twin's scenario, or record per feature
+  or per chain), and a chain recorded only from a Swift package the Swift
+  leg skips (record it with `--chain <name>`). With `--feature`,
+  `--platform` must name the language of the feature's scenario, the
+  writer of its fixtures; another value is refused before any fixture is
+  touched. Without `--platform`, a manifest with no `swift:` paths records
+  through Kotlin; otherwise a `--feature` record takes Kotlin when the
+  feature has no `swift:` twin or a `.kt` scenario and Swift when it does
+  not.
 - `duet lanes` — the lane inventory as data: every lane task, package root,
   and filter the manifest derives (`unscopedGradleTasks` is what `verify`
   runs; `laneFamilyTasks` is the unqualified family YOUR `./gradlew` line
@@ -162,7 +171,8 @@ duet version             # the toolchain version, matching the release tag; work
   `replay-runner` product when the manifest has one, else the Kotlin lane's
   `<project>:installDist` for the manifest's `kotlinReplayRunner:` project
   (`:replay-runner` when absent), and drives it against every feature and
-  chain. `--platform swift|kotlin` builds that side's runner and drives it
+  chain. A repo with both runners on disk runs both, as `--platform both`
+  does. `--platform swift|kotlin` builds that side's runner and drives it
   against the features that declare that side and the chains whose
   participants all declare it, so a Swift-only row is not sent to the Kotlin
   runner; `--platform both` runs the Swift runner, then the Kotlin runner,
@@ -198,13 +208,20 @@ duet version             # the toolchain version, matching the release tag; work
   app's; at `layout` 2 also the `apps` registry: each app has exactly one of
   `kotlinPackage` and `variantOf`, `variantOf` names an app that is no
   variant, each templated target names a registry app in `app`, an app's
-  targets agree on template, and `pair` is a finding —, the template's
+  targets agree on template and with the app's own `template` when it names
+  one, and `pair` is a finding —, the template's
   implied shape matching the manifest's derived
   lanes — that last row asked only of a manifest deriving exactly ONE lane,
   and never of a target the `migration` marker names, because a repo
   migrating feature by feature and a twins repo derive both and a repo with
-  no features derives neither; a repo without `.modaal/project.json` declares
-  no targets, and that row reports nothing), plus the worker-isolation lint — a `Working` conformer (direct,
+  no features derives neither; at `layout` 2, a registry whose apps differ
+  in shape (a Swift app beside an app with a Kotlin lane) is checked per
+  app instead: a `duet-kmp` app has `apps/<id>/core/build.gradle.kts`, the
+  other templates' apps have none unless they carry `migration`, and a
+  `duet-kotlin-android` or `duet-twins` app has
+  `apps/<id>/android/build.gradle.kts`; a repo without
+  `.modaal/project.json` declares no targets, and that row reports
+  nothing), plus the worker-isolation lint — a `Working` conformer (direct,
   via a refining protocol, or via a superclass) declared
   `@unchecked Sendable` in non-test sources. The compiler accepts that stamp
   with no diagnostic even under complete concurrency checking, so only a

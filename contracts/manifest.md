@@ -34,11 +34,12 @@ accept it.
     the `Sources/replay-runner` executable, for repos whose replay glue
     lives outside every feature package.
   - `kotlinCore: jvm | multiplatform` — optional scalar: how the repo builds
-    its Kotlin modules. Absent means `multiplatform`. `jvm` declares every
-    Kotlin module a plain JVM module, with sources under `src/main` and tests
-    under `src/test`; the checks below then accept a `kotlin:`-only feature
-    in `src/main` and refuse a multiplatform source set. Any other value is
-    an error.
+    the Kotlin modules whose place names no core, `subtrees/<name>/logic`
+    and `feature-<name>`. Absent means `multiplatform`. `jvm` declares those
+    modules plain JVM modules, with sources under `src/main` and tests under
+    `src/test`. A module at `subtrees/<name>/core` is multiplatform and one
+    at `subtrees/<name>/android/logic` plain JVM whatever the key says, so
+    one manifest holds rows of both. Any other value is an error.
   - `kotlinReplayRunner: <project>` — optional scalar: the Gradle project of
     the Kotlin replay runner, a project path such as `:tools:replay-runner`.
     Absent means `:replay-runner`. `protocol-run` builds
@@ -89,7 +90,9 @@ features:
   declaration-parity check compares them across the two sources while both
   sides are declared.
 - `scenario:` — the test source the feature's fixtures are compiled from;
-  required, and the file must exist.
+  required, and the file must exist. Its language names the writer of the
+  feature's fixtures: `duet record` runs that side to record them, and the
+  other side of a dual feature replays them.
 - `fixtures:` — the goldens the feature owns; every listed fixture must
   exist as `parity/fixtures/<name>.fixture.json`, and every fixture on disk
   must be listed (by a feature or a chain) — no orphans.
@@ -196,11 +199,12 @@ from repo-level configuration:
 | derivation | rules applied |
 | --- | --- |
 | `swift:` declared | the Swift module is `<X>Feature` with `lower(X)` == the feature name; in a split subtree, the package layout is `Subtrees/<Name>/<X>Feature/Sources/<X>Feature/`, and in a feature directory with one folder per part it is `subtrees/<name>/ios/<X>Feature/Sources/<X>Feature/` (a feature-named leaf — SwiftPM derives a path dependency's identity from the lowercased leaf directory alone, so a generic leaf collides with the next subtree's) |
-| `kotlin:` declared (not `pending`) | the module dir, relative to the Gradle root, is `feature-<name>` (flat), `subtrees/<name>/logic` (subtree), `subtrees/<name>/core` (the multiplatform logic in a feature directory with one folder per part; not under `kotlinCore: jvm`) or `subtrees/<name>/android/logic` (a JVM core in such a directory; only under `kotlinCore: jvm`); the path carries a `<module>/src/<sourceSet>/` shape |
+| `kotlin:` declared (not `pending`) | the module dir, relative to the Gradle root, is `feature-<name>` (flat), `subtrees/<name>/logic` (subtree), `subtrees/<name>/core` (the multiplatform logic in a feature directory with one folder per part) or `subtrees/<name>/android/logic` (a JVM core in such a directory); the path carries a `<module>/src/<sourceSet>/` shape |
 | both declared | declaration parity — State property names, Action and EffectPayload case names by wire name (the Swift case name, against a Kotlin case's `@SerialName`, or else its PascalCase class name folded to camelCase) — and subtree geometry moves in lockstep (swift under `Subtrees/<Name>/` or `subtrees/<name>/ios/` iff kotlin under `subtrees/<name>/`); when either half is in a feature directory with one folder per part, both are under the same `subtrees/<name>/` (`ios/<X>Feature` beside `android/logic`) |
 | `src/commonMain/` source set | the module is single-source (the ONE implementation): geometry lockstep is not asserted, and a subtree shape (`subtrees/<name>/logic` or `subtrees/<name>/core`) is mandatory |
-| `kotlin:` only | the feature must BE single-source: `commonMain`, or `src/main` under `kotlinCore: jvm` |
-| `kotlinCore: jvm` | no `kotlin:` path and no `.kt` `scenario:` path names a multiplatform source set (`commonMain`, `commonTest`, `jvmMain`, `jvmTest`) |
+| `kotlin:` only | the feature must BE single-source: `commonMain`, or `src/main` in a plain JVM module |
+| a module at `subtrees/<name>/core` | the `kotlin:` path is in a multiplatform source set |
+| a plain JVM module: at `subtrees/<name>/android/logic`, or at `subtrees/<name>/logic` or `feature-<name>` under `kotlinCore: jvm` | neither the `kotlin:` path nor a `.kt` `scenario:` path names a multiplatform source set (`commonMain`, `commonTest`, `jvmMain`, `jvmTest`) |
 
 Plus, independent of flavor: scenario existence, fixture symmetry (listed ⊆
 disk, no orphans), the ledger's entry shape, and the mocks section's shape —
