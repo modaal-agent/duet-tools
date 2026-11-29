@@ -1,5 +1,77 @@
 # Changelog
 
+## 0.39.0 — 2026-11-30
+
+### Changed — each row's Kotlin core follows from its module's place
+
+The module-name mirror pin reads a row's Kotlin core from where its module
+is: `subtrees/<name>/core` is a multiplatform module (sources in
+`src/commonMain`) and `subtrees/<name>/android/logic` a plain JVM module
+(sources in `src/main`), whatever `kotlinCore:` says. `kotlinCore:` decides
+the places that name no core, `subtrees/<name>/logic` and `feature-<name>`.
+One manifest therefore holds a multiplatform row, a JVM row, and the Swift
+twin of either. The two findings that tied `subtrees/<name>/core` to the
+absence of `kotlinCore: jvm` and `subtrees/<name>/android/logic` to its
+presence are gone. A `subtrees/<name>/core` path outside a multiplatform
+source set is a finding ("is a multiplatform module, but the path is in
+src/main/"), and a plain JVM module's source-set findings name their reason:
+the `android/logic` place or the key.
+
+### Changed — an unscoped `record` runs each row's writer
+
+A row's `scenario:` is the writer of its fixtures. An unscoped `record` runs
+the Swift package roots of the rows whose scenario is Swift, and one Gradle
+launch with the lane tasks of the rows whose scenario is Kotlin or which have
+no Swift package. A dual row whose Kotlin scenario writes keeps its Swift
+package out of the Swift leg, so it records once, and the unscoped pass no
+longer refuses it. Two states are refused before any fixture is touched:
+
+- such a row in a Swift package that a Swift-scenario row shares, whose run
+  would also run the row's own Swift scenario ("dual-writer feature(s) in
+  the manifest: …");
+- a chain recorded only from a Swift package the Swift leg skips ("chain
+  '<name>' records only from the Swift package of a feature whose fixtures
+  its Kotlin scenario writes …").
+
+### Added — `doctor` models `duet-kotlin-android`, and checks apps of mixed shapes per app
+
+`duet-kotlin-android` is a modeled template (a Kotlin lane, an Android target
+only) and `kotlin` a modeled `duet.flavor`. An iOS or watchOS target with
+`duet-kotlin-android` is a finding.
+
+At `layout: 2` an app may name its `template` in the `apps` registry: an
+unmodeled or non-string value is a finding, and so is a target whose template
+differs from its app's. A registry whose apps differ in shape — some with a
+Kotlin lane, some Swift-only — is checked per app in place of the two
+template-shape rows: a `duet-kmp` app has `apps/<id>/core/build.gradle.kts`,
+the other templates' apps have none unless they carry `migration`, and a
+`duet-kotlin-android` or `duet-twins` app has
+`apps/<id>/android/build.gradle.kts`.
+
+### Changed — `protocol-run` with no `--platform` runs both runners when the repo has both
+
+With no `--platform` and no `--runner`, a repo whose Swift runner package
+(`replayRunner:`) and Kotlin runner project (`kotlinReplayRunner:`, else
+`:replay-runner`) are both on disk runs both runners, each against the
+features and chains of its side, as `--platform both` does.
+
+### Adopting
+
+**No change to the tree is required** to move `parity/duet-tools.ref` to
+0.39.0: no generated file, fixture or other committed output changes. What a
+tree can meet:
+
+- `lint` refuses a `kotlin:` path at `subtrees/<name>/core` outside a
+  multiplatform source set. Move the module's sources to `src/commonMain`,
+  or the module to `subtrees/<name>/android/logic` for a plain JVM core.
+- `doctor` refuses, at `layout: 2`, an app `template` it does not model and
+  a target whose template differs from its app's; in a registry of mixed
+  shapes, an app whose parts on disk differ from its template's. Correct
+  the declaration, or the app's parts.
+- `protocol-run` with no flags, in a repo with both runners, also builds and
+  drives the Kotlin runner. Pass `--platform swift` or `--platform kotlin`
+  to drive one runner, checked against its side's features.
+
 ## 0.38.1 — 2026-11-27
 
 ### Fixed — the host lane and `materialize --clean` in a Gradle build at the repository root
