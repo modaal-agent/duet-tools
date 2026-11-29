@@ -597,26 +597,24 @@ enum Lanes {
       }
       return 1
     }
-    // The dual-writer guard: while a feature declares BOTH a `swift:`
-    // twin and a Kotlin `scenario:`, two writers exist for its fixture files.
-    // Unscoped record runs every Swift root under REGEN, so the Swift twin's
-    // scenario would re-record fixtures the Kotlin scenario owns — refuse,
-    // naming the two ways out: one writer, or a scoped record.
-    let dualWriters = manifest.features.filter(\.isDualWriter).map(\.name)
-    if feature == nil, options.chain == nil, !dualWriters.isEmpty {
-      let message =
-        "dual-writer feature(s) in the manifest: \(dualWriters.joined(separator: ", "))"
-        + " — a `swift:` twin plus a Kotlin `scenario:` is two writers for the same"
-        + " fixtures, and an unscoped pass re-records them through the Swift twin's"
-        + " scenario too. Point `scenario:` at the Swift twin's scenario so one writer"
-        + " remains, or record scoped: `duet record --feature <name>` (the writer"
-        + " follows the manifest's scenario) or `duet record --chain <name>`."
-      if options.json {
-        emitJSON(["status": "failed", "phase": "meta", "errors": [message]])
-      } else {
-        print("duet record: REFUSED — \(message)")
+    // The dual-writer guard. An unscoped record runs each row's writer: the
+    // Swift package roots of the rows whose scenario is Swift-authored, and
+    // the Gradle lane tasks of the rows whose scenario is Kotlin-authored. A
+    // twin row whose Kotlin scenario writes keeps its Swift package out of
+    // the REGEN run — unless a Swift-writer row shares that package, whose
+    // run would also run the twin's own Swift scenario: refuse, naming the
+    // two ways out. A chain recorded only from such a package has no writer
+    // in the unscoped run: refuse, naming the scoped record.
+    if feature == nil, options.chain == nil {
+      let refusals = unscopedRecordRefusals(repo: repo, manifest: manifest)
+      if !refusals.isEmpty {
+        if options.json {
+          emitJSON(["status": "failed", "phase": "meta", "errors": refusals])
+        } else {
+          for refusal in refusals { print("duet record: REFUSED — \(refusal)") }
+        }
+        return 1
       }
-      return 1
     }
     // The zero-feature starting state records nothing: the writers engage
     // with the first manifest entry. Scoped runs stay strict (resolveFeature
@@ -804,29 +802,28 @@ enum Lanes {
           try launch(
             arguments, cwd: own, extraEnv: ["REGEN_FIXTURES": "1"], logName: "record")))
     } else {
-      // Unscoped: every package root records its scenarios, in parallel — each
-      // feature's writer touches only its own fixture files, chains record from
-      // the aggregator, so concurrent lanes never contend on an output.
-      var launches = try manifest.swiftPackageDirs.map { root in
+      // Unscoped: each row's writer records its fixtures, in parallel — each
+      // feature's writer touches only its own fixture files, chains record
+      // from the packages that host them, so concurrent lanes never contend
+      // on an output. The Swift leg runs the package roots of the rows whose
+      // scenario is Swift-authored; a twin row whose Kotlin scenario writes
+      // keeps its Swift package out of it (the guard above).
+      var launches = try manifest.swiftWriterRoots.map { root in
         try launch(
           ["swift", "test"], cwd: root, extraEnv: ["REGEN_FIXTURES": "1"],
           logName: "record-\(root.lastPathComponent)")
       }
-      // Mid-migration coexistence: a migrated feature's scenario lives in
-      // Kotlin (its `swift:` twin is gone), so the Swift roots cannot
-      // regenerate its fixtures — without this leg the unscoped drift gate
-      // would silently stop covering every ported feature for the whole
-      // sweep. One extra Gradle launch records exactly those features'
-      // scoped lane tasks, in parallel with the Swift roots (per-feature
-      // writers never contend on an output).
-      let migratedTasks = manifest.features
-        .filter(\.swiftSource.isEmpty).compactMap(\.gradleTestTask)
+      // The Kotlin leg: one Gradle launch records the lane tasks of the rows
+      // whose scenario is Kotlin-authored — a migrated feature, a twin row
+      // whose Kotlin side wrote first, a Kotlin-only row — in parallel with
+      // the Swift roots (per-feature writers never contend on an output).
+      let kotlinTasks = manifest.kotlinWriterTasks
       // A non-empty task list implies a derivable Kotlin root (the tasks come
       // from `kotlin:` paths) — the binding is for the optional, not a branch.
-      if !migratedTasks.isEmpty, let androidDir = manifest.androidDir {
+      if !kotlinTasks.isEmpty, let androidDir = manifest.androidDir {
         launches.append(
           try launch(
-            ["./gradlew"] + migratedTasks.flatMap { [$0, "--rerun"] }
+            ["./gradlew"] + kotlinTasks.flatMap { [$0, "--rerun"] }
               + ["-PregenFixtures=1", "--console=plain"],
             cwd: androidDir, extraEnv: gradleEnvironment(),
             logName: "record-kotlin"))
@@ -986,6 +983,42 @@ enum Lanes {
         + " `duet verify --feature \(feature.name) --swift-only`."
     }
     return message
+  }
+
+  /// Why an unscoped `record` cannot run each row's writer once: a twin row
+  /// whose Kotlin scenario writes, in a Swift package a Swift-scenario row
+  /// shares (that package's REGEN run would run the twin's own Swift
+  /// scenario too), and a chain whose only recorder is in the Swift package
+  /// of a row whose fixtures Kotlin writes (the unscoped run skips it).
+  static func unscopedRecordRefusals(repo: Repo, manifest: Manifest) -> [String] {
+    var refusals: [String] = []
+    let shared = manifest.sharedRootDualWriters.map(\.name)
+    if !shared.isEmpty {
+      refusals.append(
+        "dual-writer feature(s) in the manifest: \(shared.joined(separator: ", "))"
+          + " — a `swift:` twin plus a Kotlin `scenario:` in a Swift package that a"
+          + " Swift-scenario row shares is two writers for the same fixtures, and an"
+          + " unscoped pass re-records them through the Swift twin's scenario too."
+          + " Point `scenario:` at the Swift twin's scenario so one writer remains,"
+          + " or record scoped: `duet record --feature <name>` (the writer follows"
+          + " the manifest's scenario) or `duet record --chain <name>`.")
+    }
+    let skipped = Set(manifest.kotlinWriterSwiftRoots.map(\.standardizedFileURL.path))
+    let runRoots = Set(manifest.swiftWriterRoots.map(\.standardizedFileURL.path))
+    let kotlinTasks = Set(manifest.kotlinWriterTasks)
+    for chain in skipped.isEmpty ? [] : manifest.chains {
+      let hosts = chainHosts(of: chain, repo: repo, manifest: manifest)
+      let swiftHosts = Set(hosts.swiftRootStems.keys.map(\.standardizedFileURL.path))
+      guard !swiftHosts.isEmpty, swiftHosts.isSubset(of: skipped),
+        swiftHosts.isDisjoint(with: runRoots),
+        Set(hosts.gradleTaskStems.keys).isDisjoint(with: kotlinTasks)
+      else { continue }
+      refusals.append(
+        "chain '\(chain)' records only from the Swift package of a feature whose"
+          + " fixtures its Kotlin scenario writes, which an unscoped pass does not"
+          + " run: record it scoped, `duet record --chain \(chain)`.")
+    }
+    return refusals
   }
 
   /// The refusal for a Kotlin record that has no Kotlin lane task to run. It
