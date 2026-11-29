@@ -28,6 +28,15 @@ import Foundation
 /// shape before the first `kotlin:` row exists, and the app being migrated
 /// keeps its own template until its shell swaps.
 ///
+/// At `layout` 2 an app may name its `template` in the `apps` registry, and
+/// its targets carry the same one. A registry whose apps differ in shape —
+/// a Swift app beside an app with a Kotlin lane — has one manifest serving
+/// both, so the shape rows are checked per app against its parts on disk
+/// instead: a `duet-kmp` app has `apps/<id>/core`, the other templates' apps
+/// have none unless they carry `migration`, and a `duet-kotlin-android` or
+/// `duet-twins` app has `apps/<id>/android`. Which features an app contains
+/// is the tree's own layout check, not this row.
+///
 /// **[workers]** — the worker-isolation lint: a `Working` conformer
 /// (directly, via a refining protocol, or via a superclass) declared
 /// `@unchecked Sendable` in non-test sources. The compiler cannot catch
@@ -58,21 +67,37 @@ enum Doctor {
   /// declaration is a finding (the mis-declaration case: gates ran green
   /// for two specs with a nonexistent name in this field).
   static let knownTemplates: Set<String> = [
+    "duet-kmp", "duet-kotlin-android", "duet-swift-ios", "duet-swift-scene", "duet-twins",
+  ]
+
+  /// Templates whose repo shape carries a Kotlin lane. The Swift ones are
+  /// single-core Swift: pure SwiftPM, no Kotlin twin. `duet-kotlin-android`
+  /// is single-core Kotlin: a JVM core and an Android app. `duet-twins`
+  /// carries both: a Swift twin the iPhone app runs and a Kotlin twin the
+  /// Android app runs.
+  static let kotlinShapedTemplates: Set<String> = ["duet-kmp", "duet-kotlin-android", "duet-twins"]
+
+  /// Templates with an Android target arm.
+  static let androidCapableTemplates: Set<String> = ["duet-kmp", "duet-kotlin-android", "duet-twins"]
+
+  /// Templates with an Apple (iOS or watchOS) target arm.
+  static let appleCapableTemplates: Set<String> = [
     "duet-kmp", "duet-swift-ios", "duet-swift-scene", "duet-twins",
   ]
 
-  /// Templates whose repo shape carries a Kotlin lane. The others are
-  /// single-core Swift: pure SwiftPM, no Kotlin twin. `duet-twins` carries
-  /// both: a Swift twin the iPhone app runs and a Kotlin twin the Android app
-  /// runs.
-  static let kotlinShapedTemplates: Set<String> = ["duet-kmp", "duet-twins"]
+  /// Templates whose app has a Kotlin core at `apps/<id>/core` (`layout` 2).
+  /// The other templates' apps have none, except while the app carries a
+  /// `migration` marker: a crossing app has its core from its graft on.
+  static let coreTemplates: Set<String> = ["duet-kmp"]
 
-  /// Templates with an Android target arm.
-  static let androidCapableTemplates: Set<String> = ["duet-kmp", "duet-twins"]
+  /// Templates whose app has an Android host at `apps/<id>/android` that is
+  /// not optional (`layout` 2). A `duet-kmp` app has one only when it targets
+  /// Android, which its targets declare.
+  static let hostTemplates: Set<String> = ["duet-kotlin-android", "duet-twins"]
 
   /// The `duet.flavor` values this toolchain models, in the order findings
   /// list them.
-  static let knownFlavors = ["swift", "kmp", "twins"]
+  static let knownFlavors = ["swift", "kmp", "kotlin", "twins"]
 
   /// What the declarations are checked against. `fileExists` takes a
   /// repo-relative path — injected so the checks stay pure.
@@ -82,7 +107,8 @@ enum Doctor {
     var kotlinShaped: Bool
     /// The manifest derives a Swift lane — some feature declares a `swift:`
     /// path (`Manifest.swiftPackageDirs`). With both flags the repo is
-    /// mid-migration; with neither it has no features yet.
+    /// mid-migration, holds twins, or (`layout` 2) holds apps of both
+    /// shapes; with neither it has no features yet.
     var swiftShaped: Bool
     var fileExists: (String) -> Bool
   }
@@ -155,6 +181,17 @@ enum Doctor {
             continue
           }
           apps[id] = entry
+          if let value = entry["template"] {
+            if let template = value as? String {
+              if !knownTemplates.contains(template) {
+                findings.append(
+                  "[declarations] \(file): app '\(id)' names no template this toolchain models: "
+                    + "'\(template)' (models: \(knownTemplates.sorted().joined(separator: ", ")))")
+              }
+            } else {
+              findings.append("[declarations] \(file): app '\(id)': `template` is not a string")
+            }
+          }
           let hasPackage = entry["kotlinPackage"] is String
           let base = entry["variantOf"] as? String
           if hasPackage == (base != nil) {
@@ -185,6 +222,20 @@ enum Doctor {
 
     let xcodegenRoot = metadata["xcodegen_root"] as? String ?? "src-ios/App"
     var templateByPair: [String: [String: [String]]] = [:]
+
+    // A `layout` 2 registry whose apps differ in shape — some with a Kotlin
+    // lane, some Swift-only — has a manifest whose lanes serve different
+    // apps, so the manifest's shape answers for no one target: the shape rows
+    // are checked per app instead, against the app's parts on disk (below).
+    var shapes: Set<Bool> = []
+    if layout == 2 {
+      for case let entry as [String: Any] in targets.values {
+        if let template = entry["template"] as? String, knownTemplates.contains(template) {
+          shapes.insert(kotlinShapedTemplates.contains(template))
+        }
+      }
+    }
+    let mixedShapes = shapes.count > 1
 
     var templateByApp: [String: [String: [String]]] = [:]
 
@@ -237,6 +288,13 @@ enum Doctor {
         appID = app
         let base = (apps[app]?["variantOf"] as? String) ?? app
         templateByApp[base, default: [:]][template, default: []].append(name)
+        if let declared = (apps[app]?["template"] as? String) ?? (apps[base]?["template"] as? String),
+          declared != template
+        {
+          findings.append(
+            "[declarations] \(file): target '\(name)' declares '\(template)' and its app '\(app)'"
+              + " declares '\(declared)' — an app's targets carry its template")
+        }
       }
 
       guard knownTemplates.contains(template) else {
@@ -249,9 +307,10 @@ enum Doctor {
       // The shape rows fire on evidence of the OTHER lane and only where the
       // manifest derives exactly one (see the type's doc comment): both lanes
       // is a migration window or a twins repo, neither is a repo with no
-      // features, and a marker-named target is the migration's own.
+      // features, a marker-named target is the migration's own, and a
+      // registry of mixed shapes is checked per app.
       let singleLane = geometry.kotlinShaped != geometry.swiftShaped
-      let answerable = singleLane && !migrationTargets.contains(name)
+      let answerable = singleLane && !migrationTargets.contains(name) && !mixedShapes
       if kotlinTemplate, !geometry.kotlinShaped, answerable {
         findings.append(
           "[declarations] target '\(name)' declares '\(template)' but the parity manifest "
@@ -267,12 +326,45 @@ enum Doctor {
           "[declarations] target '\(name)': platform 'Android' with template '\(template)' — "
             + "that template has no Android target shape")
       }
-      if platform.lowercased() == "ios" {
+      let apple = ["ios", "watchos"].contains(platform.lowercased())
+      if apple, !appleCapableTemplates.contains(template) {
+        findings.append(
+          "[declarations] target '\(name)': platform '\(platform)' with template '\(template)' — "
+            + "that template has no Apple target shape")
+      }
+      if platform.lowercased() == "ios", appleCapableTemplates.contains(template) {
         let base = appID.map { (apps[$0]?["variantOf"] as? String) ?? $0 }
         let spec = base.map { "apps/\($0)/ios/xcodegen.yml" } ?? "\(xcodegenRoot)/xcodegen.yml"
         if !geometry.fileExists(spec) {
           findings.append(
             "[declarations] target '\(name)' declares an iOS target but \(spec) is absent")
+        }
+      }
+    }
+
+    // A registry of mixed shapes: each app's parts on disk against its
+    // template — the app's `template`, else the one its targets agree on. A
+    // variant has no parts of its own and is checked as its base app.
+    if mixedShapes {
+      for id in apps.keys.sorted() where apps[id]?["variantOf"] == nil {
+        let entry = apps[id] ?? [:]
+        let agreed = templateByApp[id].flatMap { $0.count == 1 ? $0.keys.first : nil }
+        guard let template = (entry["template"] as? String) ?? agreed,
+          knownTemplates.contains(template)
+        else { continue }
+        let core = "apps/\(id)/core/build.gradle.kts"
+        if coreTemplates.contains(template) {
+          if !geometry.fileExists(core) {
+            findings.append("[declarations] app '\(id)' declares '\(template)' but \(core) is absent")
+          }
+        } else if entry["migration"] == nil, geometry.fileExists(core) {
+          findings.append(
+            "[declarations] app '\(id)' declares '\(template)' but \(core) exists — that template's"
+              + " app has no Kotlin core, and an app crossing to one carries `migration`")
+        }
+        let host = "apps/\(id)/android/build.gradle.kts"
+        if hostTemplates.contains(template), !geometry.fileExists(host) {
+          findings.append("[declarations] app '\(id)' declares '\(template)' but \(host) is absent")
         }
       }
     }

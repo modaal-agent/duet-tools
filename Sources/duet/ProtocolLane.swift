@@ -28,9 +28,12 @@ enum ProtocolLane {
   /// What `--platform` and `--runner` ask for, decided before the manifest
   /// is read.
   enum Selection: Equatable {
-    /// No `--platform`: one runner — `--runner`'s, else the repo's own (the
-    /// Swift `replay-runner` package when the manifest has one, else the
-    /// Kotlin lane's) — checked against every feature and chain.
+    /// No `--platform`: with no `--runner` and both of the repo's runners on
+    /// disk, each runner checked against the features and chains of its
+    /// side, as `--platform both` (`defaultSides`). Otherwise one runner —
+    /// `--runner`'s, else the repo's own (the Swift `replay-runner` package
+    /// when the manifest has one, else the Kotlin lane's) — checked against
+    /// every feature and chain.
     case defaultRunner
     /// `--platform swift|kotlin|both`: each named side's runner, in this
     /// order, checked against the features and chains that declare its side.
@@ -54,6 +57,15 @@ enum ProtocolLane {
     case let value?:
       return .usage("--platform takes swift, kotlin or both, got '\(value)'")
     }
+  }
+
+  /// The sides a run with no `--platform` drives, when it drives both: with
+  /// no `--runner`, the repo's Swift runner package (`replayRunner:`) and
+  /// its Kotlin runner's Gradle project (`kotlinReplayRunner:`, else
+  /// `:replay-runner`) both on disk. Nil otherwise: one runner, checked
+  /// against every feature and chain.
+  static func defaultSides(runnerOverride: Bool, swiftRunner: Bool, kotlinRunner: Bool) -> [Side]? {
+    !runnerOverride && swiftRunner && kotlinRunner ? [.swift, .kotlin] : nil
   }
 
   /// Whether a feature declares a side: Swift, a `swift:` path that is
@@ -164,14 +176,26 @@ enum ProtocolLane {
     }
 
     // The runners to drive, each with the side it is checked as. The default
-    // builds one runner: the Kotlin lane's when the manifest has a Kotlin
-    // root and no Swift runner package, else the Swift one.
+    // drives both runners when the repo has both, as `--platform both` does;
+    // otherwise it builds one: the Kotlin lane's when the manifest has a
+    // Kotlin root and no Swift runner package, else the Swift one.
     let defaultSide: Side =
       manifest.androidDir != nil && manifest.replayRunnerPackageDir == nil ? .kotlin : .swift
+    let kotlinRunnerOnDisk = manifest.androidDir.map { root in
+      FileManager.default.fileExists(
+        atPath: kotlinRunner(project: manifest.kotlinReplayRunnerProject, gradleRoot: root).module.path)
+    } ?? false
     let plans: [(side: Side?, filtered: Bool)]
     switch selection {
     case .defaultRunner:
-      plans = [(options.runner == nil ? defaultSide : nil, false)]
+      if let sides = defaultSides(
+        runnerOverride: options.runner != nil,
+        swiftRunner: manifest.replayRunnerPackageDir != nil, kotlinRunner: kotlinRunnerOnDisk)
+      {
+        plans = sides.map { ($0, true) }
+      } else {
+        plans = [(options.runner == nil ? defaultSide : nil, false)]
+      }
     case let .sides(sides):
       plans = sides.map { ($0, true) }
     case .usage:

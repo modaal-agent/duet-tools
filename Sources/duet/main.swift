@@ -142,17 +142,19 @@ let usage = """
         label/line — a scenario port's admissible diff) reports green. A
         failing --check leaves parity/fixtures byte-identical — the would-be
         rewrite lands in parity/.runs/record-check/ instead (--write
-        materializes it into the tree anyway). While any feature is
-        dual-writer (a `swift:` twin plus a Kotlin `scenario:`), unscoped
-        record refuses: point that row's `scenario:` at the Swift twin's
-        scenario so one writer remains, or record per feature or per chain.
-        With --feature, --platform must name the language of the feature's
-        scenario (the writer of its fixtures) and is refused otherwise,
-        before any fixture is touched. Without --platform, a manifest with
-        no `swift:` paths records through Kotlin; otherwise --feature takes
-        Kotlin for a row with no `swift:` twin or a `.kt` scenario and Swift
-        for the rest, and an unscoped record runs every Swift root plus one
-        Gradle leg for the rows with no `swift:` twin.
+        materializes it into the tree anyway). Each row's `scenario:` is the
+        writer of its fixtures: an unscoped record runs the Swift package
+        roots of the rows whose scenario is Swift and one Gradle leg for the
+        rest. It refuses, before any fixture is touched, a dual row whose
+        Kotlin scenario writes in a Swift package a Swift-scenario row
+        shares (point its `scenario:` at the Swift twin's, or record per
+        feature or per chain), and a chain recorded only from a Swift package
+        that leg skips (record it with --chain). With --feature, --platform
+        must name the language of the feature's scenario (the writer of its
+        fixtures) and is refused otherwise, before any fixture is touched.
+        Without --platform, a manifest with no `swift:` paths records through
+        Kotlin; otherwise --feature takes Kotlin for a row with no `swift:`
+        twin or a `.kt` scenario and Swift for the rest.
     duet lanes [--json]
         the lane inventory as data: every lane task, package root, and filter
         the manifest derives (unscopedGradleTasks = what `verify` runs;
@@ -194,7 +196,8 @@ let usage = """
         (contracts/replay-protocol-v1.md). Default: build + drive the repo's
         own runner — the Swift `replay-runner` product when the manifest has
         a package for it, else the Kotlin lane's `:replay-runner:installDist`
-        (built by the CLI) — against every feature and chain. --platform
+        (built by the CLI) — against every feature and chain; a repo with
+        both runners on disk runs both, as --platform both. --platform
         swift|kotlin builds and drives that side's runner against the
         features that declare that side and the chains whose participants
         all declare it (a Swift-only row is not sent to the Kotlin runner);

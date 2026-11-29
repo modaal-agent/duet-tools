@@ -146,7 +146,7 @@ enum Mcp {
       ],
       [
         "name": "duet_protocol_run",
-        "description": "Byte-gate the FULL corpus (leaves and chains) through a replay-protocol runner subprocess — the flavor-neutral lane: the runner exposes only decode→reduce→encode, and the CLI drives fixtures and compares bytes. Default: build+drive the repo's own runner (the Swift replay-runner product when the manifest has one, else the Kotlin lane's :replay-runner:installDist) against every feature and chain. `platform` swift or kotlin builds that side's runner and drives it against the features declaring that side and the chains whose participants all declare it; `both` runs the Swift runner, then the Kotlin runner, and fails if either fails. `runner` is a prebuilt executable path, driven as the side `platform` names (not with `both`).",
+        "description": "Byte-gate the FULL corpus (leaves and chains) through a replay-protocol runner subprocess — the flavor-neutral lane: the runner exposes only decode→reduce→encode, and the CLI drives fixtures and compares bytes. Default: build+drive the repo's own runner (the Swift replay-runner product when the manifest has one, else the Kotlin lane's :replay-runner:installDist) against every feature and chain; a repo with both runners on disk runs both, as `both` does. `platform` swift or kotlin builds that side's runner and drives it against the features declaring that side and the chains whose participants all declare it; `both` runs the Swift runner, then the Kotlin runner, and fails if either fails. `runner` is a prebuilt executable path, driven as the side `platform` names (not with `both`).",
         "inputSchema": [
           "type": "object",
           "properties": [

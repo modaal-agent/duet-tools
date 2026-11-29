@@ -114,15 +114,25 @@ struct Feature {
   /// The scenario is Kotlin-authored (the writer runs in the Gradle lane).
   var hasKotlinScenario: Bool { scenario?.hasSuffix(".kt") == true }
 
-  /// The dual-writer state: a `swift:` twin declared while the scenario is
-  /// Kotlin-authored — the span of a per-feature migration, or a twins row
-  /// whose Kotlin scenario writes — in which BOTH platforms hold a writer for
-  /// the same fixture files. Unscoped `record` refuses while any feature is in
-  /// this state: the Swift roots run every scenario under REGEN, so the Swift
-  /// twin's scenario would re-record fixtures the Kotlin scenario owns.
+  /// A `swift:` twin declared while the scenario is Kotlin-authored — the
+  /// span of a per-feature migration, or a twin row whose Kotlin scenario
+  /// writes. The Swift twin's package may still hold a scenario of its own,
+  /// so an unscoped `record` never runs that package under REGEN unless
+  /// another row's Swift writer shares it, which it refuses
+  /// (`Manifest.sharedRootDualWriters`).
   var isDualWriter: Bool {
     !swiftSource.isEmpty && swiftSource != "pending" && hasKotlinScenario
   }
+
+  /// Whether the row's fixtures are written by its Kotlin side: its scenario
+  /// is Kotlin-authored, or it has no Swift package to record through and a
+  /// Kotlin lane to record through.
+  var kotlinWrites: Bool {
+    hasKotlinScenario || (swiftPackageRelative == nil && hasKotlinLane)
+  }
+
+  /// Whether the row's fixtures are written by its Swift package's scenario.
+  var swiftWrites: Bool { !kotlinWrites && swiftPackageRelative != nil }
 
   /// Package of the Kotlin sources (`…/kotlin/com/example/x/File.kt` → com.example.x).
   var kotlinPackage: String? {
@@ -237,6 +247,37 @@ struct Manifest {
   func gradleTasks(scope feature: Feature?) -> [String] {
     guard let feature else { return unscopedGradleTasks }
     return feature.gradleTestTask.map { [$0] } ?? []
+  }
+
+  /// The Swift package roots an unscoped `record` runs under REGEN: the roots
+  /// of the rows whose fixtures their Swift scenario writes, sorted.
+  var swiftWriterRoots: [URL] {
+    Set(features.filter(\.swiftWrites).compactMap(\.swiftPackageRelative)).sorted()
+      .map(repoRoot.appendingPathComponent)
+  }
+
+  /// The Gradle tasks an unscoped `record` runs with `-PregenFixtures=1`: the
+  /// lane tasks of the rows whose fixtures their Kotlin side writes, sorted.
+  var kotlinWriterTasks: [String] {
+    Array(Set(features.filter(\.kotlinWrites).compactMap(\.gradleTestTask))).sorted()
+  }
+
+  /// The twin rows whose fixtures Kotlin writes and whose Swift package root
+  /// another row's Swift writer shares: an unscoped `record` runs that root
+  /// under REGEN, which would run the twin's own Swift scenario too.
+  var sharedRootDualWriters: [Feature] {
+    let writerRoots = Set(features.filter(\.swiftWrites).compactMap(\.swiftPackageRelative))
+    return features.filter {
+      $0.isDualWriter && $0.swiftPackageRelative.map(writerRoots.contains) == true
+    }
+  }
+
+  /// The Swift package roots that hold only rows whose fixtures Kotlin
+  /// writes: an unscoped `record` does not run them.
+  var kotlinWriterSwiftRoots: [URL] {
+    let writerRoots = Set(features.filter(\.swiftWrites).compactMap(\.swiftPackageRelative))
+    return Set(features.filter(\.kotlinWrites).compactMap(\.swiftPackageRelative))
+      .subtracting(writerRoots).sorted().map(repoRoot.appendingPathComponent)
   }
 
   /// The package that owns the `replay-runner` executable product (the protocol

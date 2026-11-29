@@ -401,7 +401,7 @@ final class ManifestLintTests: XCTestCase {
     XCTAssertEqual(
       errors,
       [
-        "[greeter] single-source feature under `kotlinCore: jvm` must live in src/main, got"
+        "[greeter] single-source feature in a plain JVM module must live in src/main, got"
           + " src/test/ — a feature with no `swift:` twin is the ONE implementation"
       ])
   }
@@ -412,8 +412,8 @@ final class ManifestLintTests: XCTestCase {
     try assertError(
       repo,
       containing:
-        "[greeter] kotlin path is in the multiplatform source set src/commonMain/, but the"
-        + " manifest declares `kotlinCore: jvm`")
+        "[greeter] kotlin path is in the multiplatform source set src/commonMain/, but"
+        + " the manifest declares `kotlinCore: jvm`")
     // One finding for the path: the commonMain rules do not apply under the key.
     XCTAssertFalse(try lintErrors(repo).contains { $0.contains("single-source") })
   }
@@ -427,8 +427,8 @@ final class ManifestLintTests: XCTestCase {
     try assertError(
       repo,
       containing:
-        "[greeter] scenario path is in the multiplatform source set src/jvmTest/, but the"
-        + " manifest declares `kotlinCore: jvm`")
+        "[greeter] scenario path is in the multiplatform source set src/jvmTest/, but"
+        + " the manifest declares `kotlinCore: jvm`")
   }
 
   func testAKotlinScenarioUnderSrcTestPassesUnderKotlinCoreJvm() throws {

@@ -300,8 +300,8 @@ enum ManifestLint {
 
   // MARK: - The module-name mirror pin
 
-  /// The source sets of a Kotlin Multiplatform module, refused under
-  /// `kotlinCore: jvm`.
+  /// The source sets of a Kotlin Multiplatform module, refused in a plain
+  /// JVM module.
   static let multiplatformSourceSets: Set<String> = [
     "commonMain", "commonTest", "jvmMain", "jvmTest",
   ]
@@ -318,8 +318,7 @@ enum ManifestLint {
   /// - The Kotlin module dir is `feature-<name>` (flat),
   ///   `subtrees/<name>/logic` (the split-subtree shape), or, in a feature
   ///   directory with one folder per part, `subtrees/<name>/core` (the
-  ///   multiplatform logic) or `subtrees/<name>/android/logic` (a JVM core,
-  ///   under `kotlinCore: jvm`).
+  ///   multiplatform logic) or `subtrees/<name>/android/logic` (a JVM core).
   /// - Subtree geometry moves in lockstep for dual features: swift under
   ///   Subtrees/<Name>/ iff kotlin under subtrees/<name>/; when either half
   ///   is in a feature directory with one folder per part, both halves are
@@ -328,10 +327,14 @@ enum ManifestLint {
   ///   is the ONE implementation — geometry lockstep is not asserted, and the
   ///   subtree shape becomes MANDATORY (every migrated wave normalizes).
   ///   A feature with no `swift:` twin must BE single-source (commonMain).
-  /// - Under `kotlinCore: jvm` every Kotlin module is a plain JVM module: a
-  ///   feature with no `swift:` twin lives in `src/main` instead, and a
-  ///   multiplatform source set in the `kotlin:` path or a `.kt` `scenario:`
-  ///   path is an error.
+  /// - Each row's module place names its core: `subtrees/<name>/core` is a
+  ///   multiplatform module and `subtrees/<name>/android/logic` a plain JVM
+  ///   module, so one manifest holds rows of both. `kotlinCore:` decides the
+  ///   places that name no core (`subtrees/<name>/logic`, `feature-<name>`):
+  ///   under `kotlinCore: jvm` they are plain JVM modules.
+  /// - In a plain JVM module a feature with no `swift:` twin lives in
+  ///   `src/main`, and a multiplatform source set in the `kotlin:` path or a
+  ///   `.kt` `scenario:` path is an error.
   static func checkModuleMirror(
     name: String, keys: [String: String], jvmCore: Bool = false, gradleRootDepth: Int = 1,
     errors: inout [String]
@@ -342,6 +345,10 @@ enum ManifestLint {
     var singleSource = false
     var kotlinSubtree = false
     var kotlinAndroidLogic = false
+    /// Whether the row's Kotlin module is a plain JVM module (its source sets
+    /// are `main`/`test`).
+    var jvmModule = jvmCore
+    var jvmReason = "the manifest declares `kotlinCore: jvm`"
     /// `<gradle root>/subtrees/<name>` when the Kotlin module is in a subtree.
     var kotlinSubtreeDir: String?
     if kotlinReal {
@@ -361,31 +368,33 @@ enum ManifestLint {
       kotlinSubtree = kmodule == ["subtrees", name, "logic"] || coreShape || kotlinAndroidLogic
       if kotlinSubtree { kotlinSubtreeDir = kparts[..<(gradleRootDepth + 2)].joined(separator: "/") }
       let sourceSet = srcIndex + 1 < kparts.count ? kparts[srcIndex + 1] : ""
-      if jvmCore, coreShape {
-        errors.append(
-          "[\(name)] kotlin module `subtrees/\(name)/core` is the multiplatform shape, but the"
-            + " manifest declares `kotlinCore: jvm` (a JVM core's module is"
-            + " `subtrees/\(name)/android/logic` or `subtrees/\(name)/logic`)")
-      }
-      if !jvmCore, kotlinAndroidLogic {
-        errors.append(
-          "[\(name)] kotlin module `subtrees/\(name)/android/logic` is a JVM core's shape: declare"
-            + " `kotlinCore: jvm`, or move the multiplatform module to `subtrees/\(name)/core`")
-      }
-      if jvmCore {
-        // Every Kotlin module is a plain JVM module: these source-set rules
-        // apply in place of the commonMain ones, and the module dir keeps
-        // the two mirror forms checked below.
+      // The module's place names its core: `subtrees/<name>/core` is a
+      // multiplatform module and `subtrees/<name>/android/logic` a plain JVM
+      // module, whatever `kotlinCore:` says, so one manifest holds rows of
+      // both. `kotlinCore:` decides the places that name no core
+      // (`subtrees/<name>/logic`, flat `feature-<name>`).
+      jvmModule = kotlinAndroidLogic || (!coreShape && jvmCore)
+      jvmReason =
+        kotlinAndroidLogic
+        ? "`subtrees/\(name)/android/logic` is a plain JVM module"
+        : "the manifest declares `kotlinCore: jvm`"
+      if jvmModule {
+        // A plain JVM module: these source-set rules apply in place of the
+        // commonMain ones, and the module dir keeps the two mirror forms
+        // checked below.
         if multiplatformSourceSets.contains(sourceSet) {
           errors.append(
-            "[\(name)] kotlin path is in the multiplatform source set src/\(sourceSet)/, but the"
-              + " manifest declares `kotlinCore: jvm` (a plain JVM module's sources are"
-              + " src/main/): \(kotlin)")
+            "[\(name)] kotlin path is in the multiplatform source set src/\(sourceSet)/, but"
+              + " \(jvmReason) (a plain JVM module's sources are src/main/): \(kotlin)")
         } else if swift.isEmpty, !sourceSet.isEmpty, sourceSet != "main" {
           errors.append(
-            "[\(name)] single-source feature under `kotlinCore: jvm` must live in src/main,"
+            "[\(name)] single-source feature in a plain JVM module must live in src/main,"
               + " got src/\(sourceSet)/ — a feature with no `swift:` twin is the ONE implementation")
         }
+      } else if coreShape, !multiplatformSourceSets.contains(sourceSet) {
+        errors.append(
+          "[\(name)] kotlin module `subtrees/\(name)/core` is a multiplatform module, but the path"
+            + " is in src/\(sourceSet)/ (its sources are src/commonMain/): \(kotlin)")
       } else {
         singleSource = sourceSet == "commonMain"
       }
@@ -395,26 +404,25 @@ enum ManifestLint {
             + " `subtrees/\(name)/logic` or `subtrees/\(name)/core` — every migrated wave"
             + " normalizes to the template's subtree shape")
       } else if !(flat || kotlinSubtree) {
-        let third = jvmCore ? "subtrees/\(name)/android/logic" : "subtrees/\(name)/core"
+        let third = jvmModule ? "subtrees/\(name)/android/logic" : "subtrees/\(name)/core"
         errors.append(
           "[\(name)] kotlin module `\(kmodule.joined(separator: "/"))` breaks the mirror pin"
             + " (want `feature-\(name)`, `subtrees/\(name)/logic` or `\(third)`)")
       }
-      if !jvmCore, swift.isEmpty, !singleSource, !sourceSet.isEmpty {
+      if !jvmModule, swift.isEmpty, !singleSource, !sourceSet.isEmpty {
         errors.append(
           "[\(name)] single-source feature must live in commonMain, got src/\(sourceSet)/"
             + " — a feature with no `swift:` twin is the ONE implementation")
       }
     }
-    if jvmCore, let scenario = keys["scenario"], scenario.hasSuffix(".kt") {
+    if jvmModule, let scenario = keys["scenario"], scenario.hasSuffix(".kt") {
       let sparts = scenario.split(separator: "/").map(String.init)
       if let srcIndex = sparts.firstIndex(of: "src"), srcIndex + 1 < sparts.count,
         multiplatformSourceSets.contains(sparts[srcIndex + 1])
       {
         errors.append(
           "[\(name)] scenario path is in the multiplatform source set src/\(sparts[srcIndex + 1])/,"
-            + " but the manifest declares `kotlinCore: jvm` (a plain JVM module's tests are"
-            + " src/test/): \(scenario)")
+            + " but \(jvmReason) (a plain JVM module's tests are src/test/): \(scenario)")
       }
     }
     if swift.isEmpty {

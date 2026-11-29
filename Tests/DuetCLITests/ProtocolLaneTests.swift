@@ -34,6 +34,17 @@ final class ProtocolLaneTests: XCTestCase {
           + " pass one or the other"))
   }
 
+  func testTheDefaultDrivesBothRunnersWhenTheRepoHasBoth() {
+    XCTAssertEqual(
+      ProtocolLane.defaultSides(runnerOverride: false, swiftRunner: true, kotlinRunner: true),
+      [.swift, .kotlin])
+    // `--runner` drives the one prebuilt runner it names, and a repo with one
+    // runner drives that one, checked against every row.
+    XCTAssertNil(ProtocolLane.defaultSides(runnerOverride: true, swiftRunner: true, kotlinRunner: true))
+    XCTAssertNil(ProtocolLane.defaultSides(runnerOverride: false, swiftRunner: true, kotlinRunner: false))
+    XCTAssertNil(ProtocolLane.defaultSides(runnerOverride: false, swiftRunner: false, kotlinRunner: true))
+  }
+
   func testUsageErrorsExitTwoBeforeTheManifestIsRead() throws {
     // An empty directory: no manifest to load, so reaching it would throw.
     let root = FileManager.default.temporaryDirectory

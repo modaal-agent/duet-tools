@@ -230,7 +230,7 @@ final class DoctorTests: XCTestCase {
       projectJSON: json(text), geometry: geometry(kotlinShaped: false))
     XCTAssertEqual(findings.count, 2)
     XCTAssertTrue(
-      findings.contains { $0.contains("'objc' — this toolchain models 'swift', 'kmp' and 'twins'") },
+      findings.contains { $0.contains("'objc' — this toolchain models 'swift', 'kmp', 'kotlin' and 'twins'") },
       "\(findings)")
   }
 
@@ -371,6 +371,181 @@ final class DoctorTests: XCTestCase {
     XCTAssertEqual(layout2Findings(text, existing: ["src-ios/App/xcodegen.yml"]), [])
   }
 
+  // MARK: - [declarations]: apps of different templates at `layout` 2
+
+  /// A Swift app, a KMP app and a Kotlin app in one registry, each naming its
+  /// template, with the parts each template's app has on disk.
+  private static let mixed = """
+    {
+      "layout": 2,
+      "duet": {"projectName": "Suite", "kotlinPackage": "com.acme"},
+      "apps": {
+        "atlas": {"name": "Atlas", "template": "duet-kmp", "kotlinPackage": "com.acme.atlas"},
+        "foyer": {"name": "Foyer", "template": "duet-swift-ios", "kotlinPackage": "com.acme.foyer"},
+        "tally": {"name": "Tally", "template": "duet-kotlin-android", "kotlinPackage": "com.acme.tally"}
+      },
+      "targets": {
+        "Atlas": {"platform": "iOS", "architecture": "duet", "template": "duet-kmp", "app": "atlas"},
+        "AtlasAndroid": {"platform": "Android", "architecture": "duet", "template": "duet-kmp", "app": "atlas"},
+        "Foyer": {"platform": "iOS", "architecture": "duet", "template": "duet-swift-ios", "app": "foyer"},
+        "TallyAndroid": {"platform": "Android", "architecture": "duet", "template": "duet-kotlin-android", "app": "tally"}
+      }
+    }
+    """
+
+  private static let mixedParts: Set<String> = [
+    "apps/atlas/core/build.gradle.kts", "apps/atlas/android/build.gradle.kts",
+    "apps/atlas/ios/xcodegen.yml", "apps/foyer/ios/xcodegen.yml",
+    "apps/tally/android/build.gradle.kts",
+  ]
+
+  private func mixedFindings(
+    _ text: String = DoctorTests.mixed, existing: Set<String> = DoctorTests.mixedParts,
+    kotlinShaped: Bool = true, swiftShaped: Bool = false
+  ) -> [String] {
+    Doctor.declarationFindings(
+      projectJSON: json(text),
+      geometry: geometry(kotlinShaped: kotlinShaped, swiftShaped: swiftShaped, existing: existing))
+  }
+
+  func testAppsOfThreeTemplatesPassWhateverLanesTheManifestDerives() {
+    // The Swift app has no feature yet, so the manifest may derive the Kotlin
+    // lane alone; the shape rows are the apps' parts, not the manifest's lanes.
+    XCTAssertEqual(mixedFindings(), [])
+    XCTAssertEqual(mixedFindings(kotlinShaped: false, swiftShaped: true), [])
+    XCTAssertEqual(mixedFindings(kotlinShaped: true, swiftShaped: true), [])
+    XCTAssertEqual(mixedFindings(kotlinShaped: false, swiftShaped: false), [])
+  }
+
+  func testTheKotlinTemplateAndFlavorAreModeled() {
+    let text = """
+      {"duet": {"template": "duet-kotlin-android", "flavor": "kotlin"},
+       "targets": {"TallyAndroid": {"platform": "Android", "template": "duet-kotlin-android"}}}
+      """
+    XCTAssertEqual(
+      Doctor.declarationFindings(projectJSON: json(text), geometry: geometry(kotlinShaped: true)), [])
+  }
+
+  func testTheKotlinTemplateHasNoAppleTarget() {
+    let text = """
+      {"targets": {"Tally": {"platform": "iOS", "template": "duet-kotlin-android"}}}
+      """
+    XCTAssertEqual(
+      Doctor.declarationFindings(projectJSON: json(text), geometry: geometry(kotlinShaped: true)),
+      [
+        "[declarations] target 'Tally': platform 'iOS' with template 'duet-kotlin-android' — "
+          + "that template has no Apple target shape"
+      ])
+  }
+
+  func testTheKotlinTemplateKeepsTheManifestRowsInAOneShapeTree() {
+    let text = """
+      {"targets": {"TallyAndroid": {"platform": "Android", "template": "duet-kotlin-android"}}}
+      """
+    XCTAssertEqual(
+      Doctor.declarationFindings(projectJSON: json(text), geometry: geometry(kotlinShaped: false)),
+      [
+        "[declarations] target 'TallyAndroid' declares 'duet-kotlin-android' but the parity manifest "
+          + "derives no Kotlin lane"
+      ])
+  }
+
+  func testAOneShapeRegistryKeepsTheManifestRows() {
+    // A KMP app and a Kotlin app have one shape: a Swift-only manifest
+    // answers for each target, as in a one-app tree.
+    let text = """
+      {
+        "layout": 2,
+        "apps": {
+          "atlas": {"name": "Atlas", "template": "duet-kmp", "kotlinPackage": "com.acme.atlas"},
+          "tally": {"name": "Tally", "template": "duet-kotlin-android", "kotlinPackage": "com.acme.tally"}
+        },
+        "targets": {
+          "AtlasAndroid": {"platform": "Android", "template": "duet-kmp", "app": "atlas"},
+          "TallyAndroid": {"platform": "Android", "template": "duet-kotlin-android", "app": "tally"}
+        }
+      }
+      """
+    XCTAssertEqual(
+      mixedFindings(text, kotlinShaped: false, swiftShaped: true),
+      [
+        "[declarations] target 'AtlasAndroid' declares 'duet-kmp' but the parity manifest derives no Kotlin lane",
+        "[declarations] target 'TallyAndroid' declares 'duet-kotlin-android' but the parity manifest "
+          + "derives no Kotlin lane",
+      ])
+  }
+
+  func testAMixedRegistryChecksEachAppsParts() {
+    let existing = DoctorTests.mixedParts
+      .subtracting(["apps/atlas/core/build.gradle.kts", "apps/tally/android/build.gradle.kts"])
+      .union(["apps/foyer/core/build.gradle.kts"])
+    XCTAssertEqual(
+      mixedFindings(existing: existing),
+      [
+        "[declarations] app 'atlas' declares 'duet-kmp' but apps/atlas/core/build.gradle.kts is absent",
+        "[declarations] app 'foyer' declares 'duet-swift-ios' but apps/foyer/core/build.gradle.kts exists"
+          + " — that template's app has no Kotlin core, and an app crossing to one carries `migration`",
+        "[declarations] app 'tally' declares 'duet-kotlin-android' but apps/tally/android/build.gradle.kts is absent",
+      ])
+  }
+
+  func testACrossingAppHasACore() {
+    // The Kotlin app crossing to KMP: its graft wrote the core and the marker.
+    let text = DoctorTests.mixed.replacingOccurrences(
+      of: #""kotlinPackage": "com.acme.tally"}"#,
+      with: #""kotlinPackage": "com.acme.tally", "migration": {"route": "duet-kotlin-to-kmp"}}"#)
+    XCTAssertEqual(
+      mixedFindings(text, existing: DoctorTests.mixedParts.union(["apps/tally/core/build.gradle.kts"])), [])
+  }
+
+  func testAnAppWithoutATemplateTakesTheOneItsTargetsAgreeOn() {
+    var text = DoctorTests.mixed
+    for template in ["duet-kmp", "duet-swift-ios", "duet-kotlin-android"] {
+      text = text.replacingOccurrences(of: #""template": "\#(template)", "kotlinPackage""#, with: #""kotlinPackage""#)
+    }
+    XCTAssertEqual(mixedFindings(text), [])
+    XCTAssertEqual(
+      mixedFindings(text, existing: DoctorTests.mixedParts.subtracting(["apps/atlas/core/build.gradle.kts"])),
+      ["[declarations] app 'atlas' declares 'duet-kmp' but apps/atlas/core/build.gradle.kts is absent"])
+  }
+
+  func testAnAppsTemplateIsModeledAndItsTargetsCarryIt() {
+    let unmodeled = DoctorTests.mixed.replacingOccurrences(
+      of: #""template": "duet-swift-ios", "kotlinPackage""#,
+      with: #""template": "duet-swift-mac", "kotlinPackage""#)
+    let models = Doctor.knownTemplates.sorted().joined(separator: ", ")
+    XCTAssertEqual(
+      mixedFindings(unmodeled),
+      [
+        "[declarations] .modaal/project.json: app 'foyer' names no template this toolchain models: "
+          + "'duet-swift-mac' (models: \(models))",
+        "[declarations] .modaal/project.json: target 'Foyer' declares 'duet-swift-ios' and its app 'foyer'"
+          + " declares 'duet-swift-mac' — an app's targets carry its template",
+      ])
+    let malformed = DoctorTests.mixed.replacingOccurrences(
+      of: #""template": "duet-swift-ios", "kotlinPackage""#, with: #""template": 2, "kotlinPackage""#)
+    XCTAssertEqual(
+      mixedFindings(malformed), ["[declarations] .modaal/project.json: app 'foyer': `template` is not a string"])
+  }
+
+  func testAVariantsTargetsCarryItsBaseAppsTemplate() {
+    let text = DoctorTests.mixed
+      .replacingOccurrences(
+        of: #""foyer": {"name": "Foyer""#,
+        with: #""foyerlite": {"name": "FoyerLite", "variantOf": "foyer"}, "foyer": {"name": "Foyer""#)
+      .replacingOccurrences(
+        of: #""Foyer": {"platform""#,
+        with: #""FoyerLite": {"platform": "iOS", "template": "duet-kmp", "app": "foyerlite"}, "Foyer": {"platform""#)
+    XCTAssertEqual(
+      mixedFindings(text),
+      [
+        "[declarations] .modaal/project.json: target 'FoyerLite' declares 'duet-kmp' and its app 'foyerlite'"
+          + " declares 'duet-swift-ios' — an app's targets carry its template",
+        "[declarations] app 'foyer': targets disagree on `template` (FoyerLite → 'duet-kmp', "
+          + "Foyer → 'duet-swift-ios') — an app's targets are emitted from one template",
+      ])
+  }
+
   // MARK: - [declarations] on a twins tree
 
   /// The doctor verb end to end on a copy of a mini tree: the declaration rows
@@ -468,7 +643,7 @@ final class DoctorTests: XCTestCase {
       try treeFindings(repo),
       [
         "[declarations] .modaal/project.json: `duet.flavor` is 'twin' — this toolchain models "
-          + "'swift', 'kmp' and 'twins'"
+          + "'swift', 'kmp', 'kotlin' and 'twins'"
       ])
     XCTAssertEqual(try doctorExit(repo), 1)
   }
