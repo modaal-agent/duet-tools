@@ -132,15 +132,29 @@ final class FeatureDirectoryLayoutTests: XCTestCase {
 
   // MARK: - `subtrees/<name>/core`
 
-  func testTheMultiplatformCoreShapeUnderKotlinCoreJvmIsNamed() throws {
-    let repo = try makeMiniTree("mini-twins")
-    try move(repo, "src-android/subtrees/greeter/logic", "src-android/subtrees/greeter/core")
-    try rewriteMiniTree(repo, "parity/manifest.yaml", "subtrees/greeter/logic/", "subtrees/greeter/core/")
+  func testACoreModuleUnderKotlinCoreJvmIsAMultiplatformModule() throws {
+    // The twins tree's row moved to `subtrees/greeter/core`: the place names a
+    // multiplatform module whatever `kotlinCore:` says, so its sources are
+    // in commonMain.
+    let repo = try twinsInFeatureDirectories()
+    try move(repo, "subtrees/greeter/android/logic/src/main", "subtrees/greeter/android/logic/src/commonMain")
+    try move(repo, "subtrees/greeter/android/logic", "subtrees/greeter/core")
+    try rewriteMiniTree(
+      repo, "parity/manifest.yaml", "subtrees/greeter/android/logic/src/main/", "subtrees/greeter/core/src/commonMain/")
+    XCTAssertEqual(try errors(repo), [])
+    let greeter = try XCTUnwrap(try Manifest.load(repo: repo).feature(named: "greeter"))
+    XCTAssertEqual(greeter.gradleTestTask, ":subtrees:greeter:core:jvmTest")
+  }
+
+  func testACoreModuleWithAPlainJvmSourceSetIsNamed() throws {
+    let repo = try twinsInFeatureDirectories()
+    try move(repo, "subtrees/greeter/android/logic", "subtrees/greeter/core")
+    try rewriteMiniTree(repo, "parity/manifest.yaml", "subtrees/greeter/android/logic/", "subtrees/greeter/core/")
     try assertError(
       repo,
       containing:
-        "[greeter] kotlin module `subtrees/greeter/core` is the multiplatform shape, but the manifest"
-        + " declares `kotlinCore: jvm`")
+        "[greeter] kotlin module `subtrees/greeter/core` is a multiplatform module, but the path is in"
+        + " src/main/ (its sources are src/commonMain/)")
   }
 
   func testASingleSourceModuleOutsideTheSubtreesNamesBothShapes() throws {
@@ -167,14 +181,71 @@ final class FeatureDirectoryLayoutTests: XCTestCase {
     XCTAssertEqual(greeter.swiftPackageRelative, "subtrees/greeter/ios/GreeterFeature")
   }
 
-  func testTheJvmCoreShapeWithoutKotlinCoreJvmIsNamed() throws {
+  func testAnAndroidLogicModuleWithoutKotlinCoreJvmIsAPlainJvmModule() throws {
     let repo = try twinsInFeatureDirectories()
     try rewriteMiniTree(repo, "parity/manifest.yaml", "kotlinCore: jvm\n", "")
+    XCTAssertEqual(try errors(repo), [])
+    let greeter = try XCTUnwrap(try Manifest.load(repo: repo).feature(named: "greeter"))
+    XCTAssertEqual(greeter.gradleTestTask, ":subtrees:greeter:android:logic:test")
+  }
+
+  func testAnAndroidLogicModuleWithAMultiplatformSourceSetIsNamed() throws {
+    let repo = try twinsInFeatureDirectories()
+    try rewriteMiniTree(repo, "parity/manifest.yaml", "kotlinCore: jvm\n", "kotlinCore: multiplatform\n")
+    try rewriteMiniTree(repo, "parity/manifest.yaml", "android/logic/src/main/", "android/logic/src/commonMain/")
     try assertError(
       repo,
       containing:
-        "[greeter] kotlin module `subtrees/greeter/android/logic` is a JVM core's shape: declare"
-        + " `kotlinCore: jvm`")
+        "[greeter] kotlin path is in the multiplatform source set src/commonMain/, but"
+        + " `subtrees/greeter/android/logic` is a plain JVM module")
+  }
+
+  /// One manifest with a row of each core: mini-twins in feature directories
+  /// (`greeter`, a Swift twin and a plain JVM `android/logic` module;
+  /// `profile`, Swift only) with no `kotlinCore:`, and mini-kmp's `counter`
+  /// added as a multiplatform `subtrees/counter/core` row.
+  private func everyCoreKind() throws -> Repo {
+    let repo = try twinsInFeatureDirectories()
+    try rewriteMiniTree(repo, "parity/manifest.yaml", "kotlinCore: jvm\n", "")
+    let kmp = try makeMiniTree("mini-kmp")
+    let fm = FileManager.default
+    try fm.createDirectory(
+      at: repo.root.appendingPathComponent("subtrees/counter"), withIntermediateDirectories: true)
+    try fm.copyItem(
+      at: kmp.root.appendingPathComponent("src-kmp/subtrees/counter/logic"),
+      to: repo.root.appendingPathComponent("subtrees/counter/core"))
+    try fm.copyItem(
+      at: kmp.fixturesDir.appendingPathComponent("counter.fixture.json"),
+      to: repo.fixturesDir.appendingPathComponent("counter.fixture.json"))
+    let counter = """
+        counter:
+          kotlin: subtrees/counter/core/src/commonMain/kotlin/com/mini/counter/CounterFeature.kt
+          state: CounterState
+          action: CounterAction
+          effectPayload: CounterEffectPayload
+          scenario: subtrees/counter/core/src/jvmTest/kotlin/com/mini/counter/CounterScenarioTest.kt
+          fixtures:
+            - counter
+
+      """
+    try rewriteMiniTree(repo, "parity/manifest.yaml", "\nchains:", "\n" + counter + "chains:")
+    try write(
+      repo, "settings.gradle.kts",
+      "rootProject.name = \"mini\"\ninclude(\":subtrees:greeter:android:logic\")\n"
+        + "include(\":subtrees:counter:core\")\ninclude(\":replay-runner\")\n")
+    return repo
+  }
+
+  func testOneManifestHoldsARowOfEachCore() throws {
+    let repo = try everyCoreKind()
+    XCTAssertEqual(try errors(repo), [])
+    let manifest = try Manifest.load(repo: repo)
+    XCTAssertEqual(
+      manifest.unscopedGradleTasks,
+      [":subtrees:counter:core:jvmTest", ":subtrees:greeter:android:logic:test"])
+    XCTAssertEqual(manifest.laneFamilyTasks, ["test", "jvmTest"])
+    XCTAssertEqual(
+      manifest.swiftPackageDirs.map(\.lastPathComponent), ["GreeterFeature", "ProfileFeature"])
   }
 
   func testAJvmCoreBesideASwiftTwinInAnotherTreeIsNamed() throws {
