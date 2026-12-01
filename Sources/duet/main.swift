@@ -248,8 +248,12 @@ let usage = """
         — that last row asked only where the manifest derives exactly ONE
         lane, and never of a target the `migration` marker names: a repo
         migrating feature by feature and a twins repo derive both lanes,
-        and one with no features derives neither. A repo without
-        .modaal/project.json declares no targets, and Row 1 reports nothing.
+        and one with no features derives neither. A template outside the
+        duet- namespace is another toolchain's: its app and targets get no
+        row. A file with "schema": "modaal.project/2.<minor>" lists its
+        targets under its apps, and a target has its app's template. A repo
+        without .modaal/project.json declares no targets, and Row 1 reports
+        nothing.
         Row 2: the worker-isolation lint — a Working conformer (direct,
         via a refining protocol, or via a superclass) declared
         '@unchecked Sendable' in non-test sources; the compiler accepts

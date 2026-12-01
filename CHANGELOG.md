@@ -1,5 +1,53 @@
 # Changelog
 
+## 0.40.0 — 2026-12-01
+
+### Added — `doctor` reads `.modaal/project.json` at `schema` 2
+
+A file with `"schema": "modaal.project/2.<minor>"` is checked by its own
+rows:
+
+- `layout` is 1 or 2, and `apps` is a non-empty object at both layouts,
+  with one app at `layout` 1;
+- each app's `targets` lists its targets, and a target carries no template
+  of its own: it has its app's `template`, a variant's base app's;
+- a layout-2 app declares its `name`, and a variant declares no `template`;
+- a target is listed under one app;
+- the platform rows, the manifest's shape rows, the iOS spec rows and the
+  per-app parts rows of a registry of mixed shapes run as they do in a file
+  without `schema`, with each target's template taken from its app;
+- an app carrying `migration` holds its targets out of the shape rows and
+  the platform rows: the target its graft added has the destination's
+  shape before the app's template moves;
+- a layout-1 app's iOS spec is under its `settings.ios.xcodegenRoot`, else
+  `src-ios/App`;
+- no app needs `kotlinPackage`.
+
+A `schema` of another major version, or of another form, is a finding. A
+file without `schema` keeps the rows of 0.39.0, and `doctor --json` counts
+the targets listed under the apps in `targetsChecked`.
+
+### Added — `doctor` leaves another toolchain's apps alone
+
+A template outside the `duet-` namespace belongs to another toolchain. An
+app or a target that names one gets no finding for its name and no shape,
+platform or iOS spec row. A `duet-` name this toolchain does not model is
+still a finding. In a file without `schema`, such an app still needs
+exactly one of `kotlinPackage` and `variantOf` at `layout: 2`.
+
+### Adopting
+
+**No change to the tree is required** to move `parity/duet-tools.ref` to
+0.40.0: no generated file, fixture or other committed output changes. What a
+tree can meet:
+
+- Move the pin to 0.40.0 before `.modaal/project.json` takes `"schema":
+  "modaal.project/2.<minor>"`. An older `doctor` reads such a file by the
+  rows of a file without `schema`: at `layout: 2` it reports every app
+  without `kotlinPackage`, and it checks no target.
+- `doctor` refuses a `schema` other than `modaal.project/2.<minor>`, and at
+  `schema` 2 the shapes listed above. Correct the declaration.
+
 ## 0.39.0 — 2026-11-30
 
 ### Changed — each row's Kotlin core follows from its module's place
