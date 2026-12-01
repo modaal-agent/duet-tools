@@ -32,13 +32,13 @@ Each release publishes a prebuilt binary for macOS on Apple silicon
 (macOS 13+) beside a checksum file:
 
 ```sh
-TAG=0.39.0   # the current release, or the tag in the adopter repo's parity/duet-tools.ref
+TAG=0.40.0   # the current release, or the tag in the adopter repo's parity/duet-tools.ref
 BASE=https://github.com/modaal-agent/duet-tools/releases/download/$TAG
 curl -fsSLO $BASE/duet-macos-arm64.zip
 curl -fsSLO $BASE/duet-macos-arm64.zip.sha256
 shasum -a 256 -c duet-macos-arm64.zip.sha256
 unzip duet-macos-arm64.zip     # a bare 'duet' executable
-./duet version                 # expect: duet 0.39.0
+./duet version                 # expect: duet 0.40.0
 ```
 
 Put it on `PATH`, or point `DUET_BIN` at it — an adopter repo's `tools/duet`
@@ -219,7 +219,14 @@ duet version             # the toolchain version, matching the release tag; work
   app instead: a `duet-kmp` app has `apps/<id>/core/build.gradle.kts`, the
   other templates' apps have none unless they carry `migration`, and a
   `duet-kotlin-android` or `duet-twins` app has
-  `apps/<id>/android/build.gradle.kts`; a repo without
+  `apps/<id>/android/build.gradle.kts`; a template outside the `duet-`
+  namespace is another toolchain's, and its app and targets get no row; a
+  file with `"schema": "modaal.project/2.<minor>"` lists `apps` at both
+  layouts (one app at `layout` 1), each with its `targets`: a target has its
+  app's template (a variant's base app's), an app carrying `migration` holds
+  its targets out of the shape and platform rows, a layout-1 app's iOS spec
+  is under its `settings.ios.xcodegenRoot`, else `src-ios/App`, and no app
+  needs `kotlinPackage`; a repo without
   `.modaal/project.json` declares no targets, and that row reports
   nothing), plus the worker-isolation lint — a `Working` conformer (direct,
   via a refining protocol, or via a superclass) declared

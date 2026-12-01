@@ -546,6 +546,180 @@ final class DoctorTests: XCTestCase {
       ])
   }
 
+  // MARK: - [declarations]: another toolchain's apps
+
+  /// The mixed registry with a game app another toolchain emitted.
+  private static let mixedWithGame = DoctorTests.mixed
+    .replacingOccurrences(
+      of: #""tally": {"name": "Tally""#,
+      with: #""game": {"name": "Game", "template": "studio-game-ios", "kotlinPackage": "com.acme.game"}, "#
+        + #""tally": {"name": "Tally""#)
+    .replacingOccurrences(
+      of: #""TallyAndroid": {"#,
+      with: #""Game": {"platform": "iOS", "architecture": "scene", "template": "studio-game-ios", "#
+        + #""app": "game"}, "TallyAndroid": {"#)
+
+  func testAnotherToolchainsAppAndTargetGetNoRow() {
+    // The game's template is outside the `duet-` namespace: no finding for
+    // its name, no shape row, and no iOS spec row for its target.
+    XCTAssertEqual(mixedFindings(DoctorTests.mixedWithGame), [])
+    let single = """
+      {"targets": {"Game": {"platform": "iOS", "architecture": "mvc", "template": "studio-app-ios"}}}
+      """
+    XCTAssertEqual(
+      Doctor.declarationFindings(projectJSON: json(single), geometry: geometry(kotlinShaped: true, existing: [])), [])
+  }
+
+  func testAnotherToolchainsAppStillNeedsAPackageOrABaseWithoutSchema() {
+    let text = DoctorTests.mixedWithGame.replacingOccurrences(
+      of: #""template": "studio-game-ios", "kotlinPackage": "com.acme.game"}"#,
+      with: #""template": "studio-game-ios"}"#)
+    XCTAssertEqual(
+      mixedFindings(text),
+      ["[declarations] .modaal/project.json: app 'game' needs exactly one of `kotlinPackage` and `variantOf`"])
+  }
+
+  // MARK: - [declarations] at `schema` 2
+
+  /// The mixed registry at `schema` 2: the targets under their apps, no
+  /// per-app package, a variant, and a game another toolchain emitted.
+  private static let record = """
+    {
+      "schema": "modaal.project/2.0",
+      "layout": 2,
+      "name": "Suite",
+      "settings": {"kotlin": {"package": "com.acme"}},
+      "apps": {
+        "atlas": {"name": "Atlas", "template": "duet-kmp",
+          "targets": {"Atlas": {"platform": "iOS"}, "AtlasAndroid": {"platform": "Android"}}},
+        "foyer": {"name": "Foyer", "template": "duet-swift-ios", "targets": {"Foyer": {"platform": "iOS"}}},
+        "foyerlite": {"name": "FoyerLite", "variantOf": "foyer", "targets": {"FoyerLite": {"platform": "iOS"}}},
+        "game": {"name": "Game", "template": "studio-game-ios", "targets": {"Game": {"platform": "iOS"}}},
+        "tally": {"name": "Tally", "template": "duet-kotlin-android",
+          "targets": {"TallyAndroid": {"platform": "Android"}}}
+      }
+    }
+    """
+
+  func testARecordAtSchema2Passes() {
+    XCTAssertEqual(mixedFindings(DoctorTests.record), [])
+    XCTAssertEqual(mixedFindings(DoctorTests.record, kotlinShaped: false, swiftShaped: true), [])
+    XCTAssertEqual(Doctor.targetCount(projectJSON: json(DoctorTests.record)), 6)
+  }
+
+  func testARecordsTargetsHaveTheirAppsTemplate() {
+    XCTAssertEqual(
+      mixedFindings(DoctorTests.record, existing: DoctorTests.mixedParts.subtracting(["apps/foyer/ios/xcodegen.yml"])),
+      [
+        "[declarations] target 'Foyer' declares an iOS target but apps/foyer/ios/xcodegen.yml is absent",
+        "[declarations] target 'FoyerLite' declares an iOS target but apps/foyer/ios/xcodegen.yml is absent",
+      ])
+    let android = DoctorTests.record.replacingOccurrences(
+      of: #""targets": {"Foyer": {"platform": "iOS"}}"#,
+      with: #""targets": {"Foyer": {"platform": "iOS"}, "FoyerAndroid": {"platform": "Android"}}"#)
+    XCTAssertEqual(
+      mixedFindings(android),
+      [
+        "[declarations] target 'FoyerAndroid': platform 'Android' with template 'duet-swift-ios' — "
+          + "that template has no Android target shape"
+      ])
+  }
+
+  func testARecordsAppsAreCheckedAgainstTheirParts() {
+    XCTAssertEqual(
+      mixedFindings(DoctorTests.record, existing: DoctorTests.mixedParts.subtracting(["apps/atlas/core/build.gradle.kts"])),
+      ["[declarations] app 'atlas' declares 'duet-kmp' but apps/atlas/core/build.gradle.kts is absent"])
+  }
+
+  func testARecordsShapeIsChecked() {
+    func findings(_ text: String) -> [String] { mixedFindings(text) }
+    let file = "[declarations] .modaal/project.json"
+    XCTAssertEqual(
+      findings(#"{"schema": "modaal.project/2.0", "layout": 2}"#), ["\(file): `apps` is not a non-empty object"])
+    XCTAssertEqual(
+      findings(#"{"schema": "modaal.project/2.0", "apps": {"a": {}}}"#), ["\(file): `layout` is not an integer"])
+    XCTAssertEqual(
+      findings(#"{"schema": "modaal.project/2.0", "layout": 3, "apps": {"a": {}}}"#),
+      ["\(file): `layout` is 3 — this toolchain models 1 and 2"])
+    XCTAssertEqual(
+      findings(#"{"schema": "modaal.project/2.0", "layout": 1, "apps": {"a": {}, "b": {}}}"#),
+      ["\(file): `layout` is 1 and `apps` holds 2 apps — a layout-1 project holds one"])
+    let unnamed = DoctorTests.record.replacingOccurrences(of: #""name": "Tally", "#, with: "")
+    XCTAssertEqual(findings(unnamed), ["\(file): app 'tally' declares no `name`"])
+    let variantTemplate = DoctorTests.record.replacingOccurrences(
+      of: #""variantOf": "foyer""#, with: #""variantOf": "foyer", "template": "duet-swift-ios""#)
+    XCTAssertEqual(
+      findings(variantTemplate),
+      ["\(file): app 'foyerlite' is a variant and declares `template` — a variant has its base app's"])
+    let twice = DoctorTests.record.replacingOccurrences(
+      of: #""targets": {"Game": {"platform": "iOS"}}"#, with: #""targets": {"Foyer": {"platform": "iOS"}}"#)
+    XCTAssertEqual(findings(twice), ["\(file): target 'Foyer' is listed under apps 'foyer' and 'game'"])
+    let noPlatform = DoctorTests.record.replacingOccurrences(
+      of: #""Game": {"platform": "iOS"}"#, with: #""Game": {}"#)
+    XCTAssertEqual(findings(noPlatform), ["\(file): target 'Game' declares no `platform`"])
+    let unmodeled = DoctorTests.record.replacingOccurrences(of: #""duet-kotlin-android""#, with: #""duet-kotlin-tv""#)
+    XCTAssertEqual(
+      findings(unmodeled),
+      [
+        "\(file): app 'tally' names no template this toolchain models: 'duet-kotlin-tv' "
+          + "(models: \(Doctor.knownTemplates.sorted().joined(separator: ", ")))"
+      ])
+  }
+
+  func testAnUnmodeledSchemaIsAFinding() {
+    let file = "[declarations] .modaal/project.json"
+    XCTAssertEqual(
+      mixedFindings(#"{"schema": "modaal.project/3.0"}"#),
+      ["\(file): `schema` is 'modaal.project/3.0' — this toolchain models modaal.project/2.x and files without `schema`"])
+    XCTAssertEqual(
+      mixedFindings(#"{"schema": "project-2"}"#), ["\(file): `schema` is not 'modaal.project/<major>.<minor>'"])
+    XCTAssertEqual(mixedFindings(#"{"schema": 2}"#), ["\(file): `schema` is not 'modaal.project/<major>.<minor>'"])
+  }
+
+  /// A layout-1 record: one app, its spec under `src-ios/App` unless the
+  /// app's `ios.xcodegenRoot` setting names another directory.
+  private static let layout1Record = """
+    {
+      "schema": "modaal.project/2.0",
+      "layout": 1,
+      "name": "Mini",
+      "apps": {"mini": {"template": "duet-kmp",
+        "targets": {"Mini": {"platform": "iOS"}, "MiniAndroid": {"platform": "Android"}}}}
+    }
+    """
+
+  func testALayout1RecordsSpecIsUnderItsAppsRoot() {
+    XCTAssertEqual(
+      Doctor.declarationFindings(projectJSON: json(DoctorTests.layout1Record), geometry: geometry(kotlinShaped: true)),
+      [])
+    let rooted = DoctorTests.layout1Record.replacingOccurrences(
+      of: #""template": "duet-kmp","#, with: #""template": "duet-kmp", "settings": {"ios": {"xcodegenRoot": "ios/App"}},"#)
+    XCTAssertEqual(
+      Doctor.declarationFindings(projectJSON: json(rooted), geometry: geometry(kotlinShaped: true)),
+      ["[declarations] target 'Mini' declares an iOS target but ios/App/xcodegen.yml is absent"])
+  }
+
+  func testACrossingAppsTargetsAreHeldOutOfTheShapeAndPlatformRows() {
+    // A Swift app whose graft added the Android target and the Kotlin lane.
+    let swift = DoctorTests.layout1Record.replacingOccurrences(
+      of: #""template": "duet-kmp","#, with: #""template": "duet-swift-ios","#)
+    XCTAssertEqual(
+      Doctor.declarationFindings(projectJSON: json(swift), geometry: geometry(kotlinShaped: true)),
+      [
+        "[declarations] target 'Mini' declares 'duet-swift-ios' but the parity manifest derives a Kotlin lane "
+          + "— that template's shape has none",
+        "[declarations] target 'MiniAndroid' declares 'duet-swift-ios' but the parity manifest derives a Kotlin lane "
+          + "— that template's shape has none",
+        "[declarations] target 'MiniAndroid': platform 'Android' with template 'duet-swift-ios' — "
+          + "that template has no Android target shape",
+      ])
+    let crossing = DoctorTests.layout1Record.replacingOccurrences(
+      of: #""template": "duet-kmp","#,
+      with: #""template": "duet-swift-ios", "migration": {"route": "duet-swift-to-kmp"},"#)
+    XCTAssertEqual(
+      Doctor.declarationFindings(projectJSON: json(crossing), geometry: geometry(kotlinShaped: true)), [])
+  }
+
   // MARK: - [declarations] on a twins tree
 
   /// The doctor verb end to end on a copy of a mini tree: the declaration rows

@@ -37,6 +37,19 @@ import Foundation
 /// `duet-twins` app has `apps/<id>/android`. Which features an app contains
 /// is the tree's own layout check, not this row.
 ///
+/// A template outside the `duet-` namespace belongs to another toolchain: an
+/// app or a target emitted from one gets no finding for its name and no
+/// shape row. A `duet-` name this toolchain does not model is a finding.
+///
+/// A file with `schema: modaal.project/2.<minor>` lists `apps` at both
+/// layouts (one app at `layout` 1), each app with its `targets`. A target
+/// carries no template of its own: it has its app's, a variant's base app's.
+/// An app carrying `migration` holds its targets out of the manifest's shape
+/// rows and the platform rows, as the marker's targets are held in a file
+/// without `schema`: the target its graft added has the destination's shape. The
+/// layout-1 iOS spec is under the app's `settings.ios.xcodegenRoot`, else
+/// `src-ios/App`.
+///
 /// **[workers]** — the worker-isolation lint: a `Working` conformer
 /// (directly, via a refining protocol, or via a superclass) declared
 /// `@unchecked Sendable` in non-test sources. The compiler cannot catch
@@ -127,6 +140,18 @@ enum Doctor {
     else {
       return ["[declarations] \(file): not a JSON object"]
     }
+    if let value = metadata["schema"] {
+      guard let schema = value as? String, let major = schemaMajor(schema) else {
+        return ["[declarations] \(file): `schema` is not '\(schemaPrefix)<major>.<minor>'"]
+      }
+      guard major == recordMajor else {
+        return [
+          "[declarations] \(file): `schema` is '\(schema)' — this toolchain models "
+            + "\(schemaPrefix)\(recordMajor).x and files without `schema`"
+        ]
+      }
+      return recordFindings(metadata, geometry: geometry)
+    }
 
     var findings: [String] = []
 
@@ -181,17 +206,7 @@ enum Doctor {
             continue
           }
           apps[id] = entry
-          if let value = entry["template"] {
-            if let template = value as? String {
-              if !knownTemplates.contains(template) {
-                findings.append(
-                  "[declarations] \(file): app '\(id)' names no template this toolchain models: "
-                    + "'\(template)' (models: \(knownTemplates.sorted().joined(separator: ", ")))")
-              }
-            } else {
-              findings.append("[declarations] \(file): app '\(id)': `template` is not a string")
-            }
-          }
+          findings += appTemplateFindings(id: id, entry: entry)
           let hasPackage = entry["kotlinPackage"] is String
           let base = entry["variantOf"] as? String
           if hasPackage == (base != nil) {
@@ -298,48 +313,25 @@ enum Doctor {
       }
 
       guard knownTemplates.contains(template) else {
-        findings.append(
-          "[declarations] \(file): target '\(name)' names no template this toolchain models: "
-            + "'\(template)' (models: \(knownTemplates.sorted().joined(separator: ", ")))")
-        continue
+        if isDuetTemplateName(template) {
+          findings.append(
+            "[declarations] \(file): target '\(name)' names no template this toolchain models: "
+              + "'\(template)' (models: \(knownTemplates.sorted().joined(separator: ", ")))")
+        }
+        continue  // another toolchain's target: no shape row
       }
-      let kotlinTemplate = kotlinShapedTemplates.contains(template)
       // The shape rows fire on evidence of the OTHER lane and only where the
       // manifest derives exactly one (see the type's doc comment): both lanes
       // is a migration window or a twins repo, neither is a repo with no
       // features, a marker-named target is the migration's own, and a
       // registry of mixed shapes is checked per app.
       let singleLane = geometry.kotlinShaped != geometry.swiftShaped
-      let answerable = singleLane && !migrationTargets.contains(name) && !mixedShapes
-      if kotlinTemplate, !geometry.kotlinShaped, answerable {
-        findings.append(
-          "[declarations] target '\(name)' declares '\(template)' but the parity manifest "
-            + "derives no Kotlin lane")
-      }
-      if !kotlinTemplate, geometry.kotlinShaped, answerable {
-        findings.append(
-          "[declarations] target '\(name)' declares '\(template)' but the parity manifest "
-            + "derives a Kotlin lane — that template's shape has none")
-      }
-      if platform.lowercased() == "android", !androidCapableTemplates.contains(template) {
-        findings.append(
-          "[declarations] target '\(name)': platform 'Android' with template '\(template)' — "
-            + "that template has no Android target shape")
-      }
-      let apple = ["ios", "watchos"].contains(platform.lowercased())
-      if apple, !appleCapableTemplates.contains(template) {
-        findings.append(
-          "[declarations] target '\(name)': platform '\(platform)' with template '\(template)' — "
-            + "that template has no Apple target shape")
-      }
-      if platform.lowercased() == "ios", appleCapableTemplates.contains(template) {
-        let base = appID.map { (apps[$0]?["variantOf"] as? String) ?? $0 }
-        let spec = base.map { "apps/\($0)/ios/xcodegen.yml" } ?? "\(xcodegenRoot)/xcodegen.yml"
-        if !geometry.fileExists(spec) {
-          findings.append(
-            "[declarations] target '\(name)' declares an iOS target but \(spec) is absent")
-        }
-      }
+      let base = appID.map { (apps[$0]?["variantOf"] as? String) ?? $0 }
+      findings += modeledTargetFindings(
+        name: name, template: template, platform: platform,
+        spec: base.map { "apps/\($0)/ios/xcodegen.yml" } ?? "\(xcodegenRoot)/xcodegen.yml",
+        answerable: singleLane && !migrationTargets.contains(name) && !mixedShapes,
+        geometry: geometry)
     }
 
     // A registry of mixed shapes: each app's parts on disk against its
@@ -349,23 +341,9 @@ enum Doctor {
       for id in apps.keys.sorted() where apps[id]?["variantOf"] == nil {
         let entry = apps[id] ?? [:]
         let agreed = templateByApp[id].flatMap { $0.count == 1 ? $0.keys.first : nil }
-        guard let template = (entry["template"] as? String) ?? agreed,
-          knownTemplates.contains(template)
-        else { continue }
-        let core = "apps/\(id)/core/build.gradle.kts"
-        if coreTemplates.contains(template) {
-          if !geometry.fileExists(core) {
-            findings.append("[declarations] app '\(id)' declares '\(template)' but \(core) is absent")
-          }
-        } else if entry["migration"] == nil, geometry.fileExists(core) {
-          findings.append(
-            "[declarations] app '\(id)' declares '\(template)' but \(core) exists — that template's"
-              + " app has no Kotlin core, and an app crossing to one carries `migration`")
-        }
-        let host = "apps/\(id)/android/build.gradle.kts"
-        if hostTemplates.contains(template), !geometry.fileExists(host) {
-          findings.append("[declarations] app '\(id)' declares '\(template)' but \(host) is absent")
-        }
+        guard let template = (entry["template"] as? String) ?? agreed else { continue }
+        findings += appPartFindings(
+          id: id, template: template, crossing: entry["migration"] != nil, geometry: geometry)
       }
     }
 
@@ -388,6 +366,227 @@ enum Doctor {
       findings.append(
         "[declarations] pair '\(pair)': members disagree on `template` (\(members)) — "
           + "both members of a pair are emitted from one template")
+    }
+    return findings
+  }
+
+  // MARK: - [declarations] shared rows
+
+  /// The `schema` value's prefix, and the major version this toolchain models.
+  static let schemaPrefix = "modaal.project/"
+  static let recordMajor = 2
+
+  /// The major version of a `schema` value `modaal.project/<major>.<minor>`,
+  /// nil when the value has another form.
+  static func schemaMajor(_ schema: String) -> Int? {
+    guard schema.hasPrefix(schemaPrefix) else { return nil }
+    let parts = schema.dropFirst(schemaPrefix.count).split(separator: ".", omittingEmptySubsequences: false)
+    guard parts.count == 2, let major = Int(parts[0]), Int(parts[1]) != nil, major >= 0 else { return nil }
+    return major
+  }
+
+  /// A template name in this toolchain's namespace. A name outside it is
+  /// another toolchain's, and its app and targets get no row here.
+  static func isDuetTemplateName(_ template: String) -> Bool { template.hasPrefix("duet-") }
+
+  /// An app entry's `template`: a string, and a modeled one when it is in
+  /// this toolchain's namespace.
+  static func appTemplateFindings(id: String, entry: [String: Any]) -> [String] {
+    let file = ".modaal/project.json"
+    guard let value = entry["template"] else { return [] }
+    guard let template = value as? String else {
+      return ["[declarations] \(file): app '\(id)': `template` is not a string"]
+    }
+    guard !knownTemplates.contains(template), isDuetTemplateName(template) else { return [] }
+    return [
+      "[declarations] \(file): app '\(id)' names no template this toolchain models: "
+        + "'\(template)' (models: \(knownTemplates.sorted().joined(separator: ", ")))"
+    ]
+  }
+
+  /// The rows of one target emitted from a modeled template: the manifest's
+  /// shape (when `answerable`), the platform's target arm (when `arms`), and
+  /// the iOS spec at `spec`.
+  static func modeledTargetFindings(
+    name: String, template: String, platform: String, spec: String, answerable: Bool,
+    arms: Bool = true, geometry: Geometry
+  ) -> [String] {
+    var findings: [String] = []
+    let kotlinTemplate = kotlinShapedTemplates.contains(template)
+    if kotlinTemplate, !geometry.kotlinShaped, answerable {
+      findings.append(
+        "[declarations] target '\(name)' declares '\(template)' but the parity manifest "
+          + "derives no Kotlin lane")
+    }
+    if !kotlinTemplate, geometry.kotlinShaped, answerable {
+      findings.append(
+        "[declarations] target '\(name)' declares '\(template)' but the parity manifest "
+          + "derives a Kotlin lane — that template's shape has none")
+    }
+    if arms, platform.lowercased() == "android", !androidCapableTemplates.contains(template) {
+      findings.append(
+        "[declarations] target '\(name)': platform 'Android' with template '\(template)' — "
+          + "that template has no Android target shape")
+    }
+    let apple = ["ios", "watchos"].contains(platform.lowercased())
+    if arms, apple, !appleCapableTemplates.contains(template) {
+      findings.append(
+        "[declarations] target '\(name)': platform '\(platform)' with template '\(template)' — "
+          + "that template has no Apple target shape")
+    }
+    if platform.lowercased() == "ios", appleCapableTemplates.contains(template), !geometry.fileExists(spec) {
+      findings.append("[declarations] target '\(name)' declares an iOS target but \(spec) is absent")
+    }
+    return findings
+  }
+
+  /// One app's parts on disk against its template (`layout` 2, a registry of
+  /// mixed shapes). A template this toolchain does not model has no row.
+  static func appPartFindings(id: String, template: String, crossing: Bool, geometry: Geometry)
+    -> [String]
+  {
+    guard knownTemplates.contains(template) else { return [] }
+    var findings: [String] = []
+    let core = "apps/\(id)/core/build.gradle.kts"
+    if coreTemplates.contains(template) {
+      if !geometry.fileExists(core) {
+        findings.append("[declarations] app '\(id)' declares '\(template)' but \(core) is absent")
+      }
+    } else if !crossing, geometry.fileExists(core) {
+      findings.append(
+        "[declarations] app '\(id)' declares '\(template)' but \(core) exists — that template's"
+          + " app has no Kotlin core, and an app crossing to one carries `migration`")
+    }
+    let host = "apps/\(id)/android/build.gradle.kts"
+    if hostTemplates.contains(template), !geometry.fileExists(host) {
+      findings.append("[declarations] app '\(id)' declares '\(template)' but \(host) is absent")
+    }
+    return findings
+  }
+
+  // MARK: - [declarations] at `schema` 2
+
+  /// The declaration rows of a file at `schema: modaal.project/2.<minor>`:
+  /// `layout` 1 or 2, an `apps` object (one app at `layout` 1), each app with
+  /// its `targets`. A target has its app's template, a variant's base app's.
+  static func recordFindings(_ metadata: [String: Any], geometry: Geometry) -> [String] {
+    let file = ".modaal/project.json"
+    var findings: [String] = []
+
+    guard let number = metadata["layout"] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+      number.doubleValue == Double(number.intValue)
+    else {
+      return ["[declarations] \(file): `layout` is not an integer"]
+    }
+    let layout = number.intValue
+    guard layout == 1 || layout == 2 else {
+      return ["[declarations] \(file): `layout` is \(layout) — this toolchain models 1 and 2"]
+    }
+    guard let registry = metadata["apps"] as? [String: Any], !registry.isEmpty else {
+      return ["[declarations] \(file): `apps` is not a non-empty object"]
+    }
+    if layout == 1, registry.count != 1 {
+      findings.append(
+        "[declarations] \(file): `layout` is 1 and `apps` holds \(registry.count) apps — "
+          + "a layout-1 project holds one")
+    }
+
+    var apps: [String: [String: Any]] = [:]
+    for id in registry.keys.sorted() {
+      guard let entry = registry[id] as? [String: Any] else {
+        findings.append("[declarations] \(file): app '\(id)' is not an object")
+        continue
+      }
+      apps[id] = entry
+      if layout == 2 {
+        let name = (entry["name"] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
+        if name.isEmpty {
+          findings.append("[declarations] \(file): app '\(id)' declares no `name`")
+        }
+      }
+      findings += appTemplateFindings(id: id, entry: entry)
+      if entry["variantOf"] != nil, entry["template"] != nil {
+        findings.append(
+          "[declarations] \(file): app '\(id)' is a variant and declares `template` — "
+            + "a variant has its base app's")
+      }
+      if let value = entry["targets"], !(value is [String: Any]) {
+        findings.append("[declarations] \(file): app '\(id)': `targets` is not an object")
+      }
+      if let value = entry["migration"], !(value is [String: Any]) {
+        findings.append("[declarations] \(file): app '\(id)': `migration` is not an object")
+      }
+    }
+    for id in apps.keys.sorted() {
+      guard let value = apps[id]?["variantOf"] else { continue }
+      guard let base = value as? String else {
+        findings.append("[declarations] \(file): app '\(id)': `variantOf` is not a string")
+        continue
+      }
+      if apps[base] == nil {
+        findings.append("[declarations] \(file): app '\(id)': `variantOf` names no app: '\(base)'")
+      } else if apps[base]?["variantOf"] != nil {
+        findings.append("[declarations] \(file): app '\(id)': a variant of a variant ('\(base)')")
+      }
+    }
+
+    func baseID(_ id: String) -> String {
+      guard let base = apps[id]?["variantOf"] as? String, apps[base] != nil else { return id }
+      return base
+    }
+    func template(_ id: String) -> String? { apps[baseID(id)]?["template"] as? String }
+
+    // Apps that differ in shape share one manifest: their shape rows are each
+    // app's parts on disk, as at `layout` 2 in a file without `schema`.
+    let shapes = Set(
+      apps.keys.compactMap { template($0) }.filter { knownTemplates.contains($0) }
+        .map { kotlinShapedTemplates.contains($0) })
+    let mixedShapes = shapes.count > 1
+    let singleLane = geometry.kotlinShaped != geometry.swiftShaped
+
+    var owners: [String: String] = [:]
+    for id in apps.keys.sorted() {
+      guard let targets = apps[id]?["targets"] as? [String: Any] else { continue }
+      let base = baseID(id)
+      let crossing = apps[base]?["migration"] != nil
+      let spec: String
+      if layout == 2 {
+        spec = "apps/\(base)/ios/xcodegen.yml"
+      } else {
+        let settings = apps[base]?["settings"] as? [String: Any]
+        let root = (settings?["ios"] as? [String: Any])?["xcodegenRoot"] as? String
+        spec = "\(root ?? "src-ios/App")/xcodegen.yml"
+      }
+      for name in targets.keys.sorted() {
+        if let owner = owners[name] {
+          findings.append(
+            "[declarations] \(file): target '\(name)' is listed under apps '\(owner)' and '\(id)'")
+          continue
+        }
+        owners[name] = id
+        guard let entry = targets[name] as? [String: Any] else {
+          findings.append("[declarations] \(file): target '\(name)' is not an object")
+          continue
+        }
+        let platform = (entry["platform"] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
+        if platform.isEmpty {
+          findings.append("[declarations] \(file): target '\(name)' declares no `platform`")
+        }
+        guard let template = template(id), knownTemplates.contains(template) else { continue }
+        // A crossing app's targets are its migration's own: the target it
+        // grafted has the destination's shape before the app's template moves.
+        findings += modeledTargetFindings(
+          name: name, template: template, platform: platform, spec: spec,
+          answerable: singleLane && !crossing && !mixedShapes, arms: !crossing, geometry: geometry)
+      }
+    }
+
+    if mixedShapes, layout == 2 {
+      for id in apps.keys.sorted() where apps[id]?["variantOf"] == nil {
+        guard let template = template(id) else { continue }
+        findings += appPartFindings(
+          id: id, template: template, crossing: apps[id]?["migration"] != nil, geometry: geometry)
+      }
     }
     return findings
   }
@@ -702,12 +901,19 @@ enum Doctor {
     return 1
   }
 
-  private static func targetCount(projectJSON: Data?) -> Int {
+  /// The target declarations: the top-level `targets`, or at `schema` 2 the
+  /// targets listed under the apps.
+  static func targetCount(projectJSON: Data?) -> Int {
     guard let projectJSON,
       let root = try? JSONSerialization.jsonObject(with: projectJSON),
-      let metadata = root as? [String: Any],
-      let targets = metadata["targets"] as? [String: Any]
+      let metadata = root as? [String: Any]
     else { return 0 }
-    return targets.count
+    if metadata["schema"] != nil {
+      let apps = (metadata["apps"] as? [String: Any]) ?? [:]
+      return apps.values.reduce(0) { count, entry in
+        count + (((entry as? [String: Any])?["targets"] as? [String: Any])?.count ?? 0)
+      }
+    }
+    return (metadata["targets"] as? [String: Any])?.count ?? 0
   }
 }
