@@ -32,13 +32,13 @@ Each release publishes a prebuilt binary for macOS on Apple silicon
 (macOS 13+) beside a checksum file:
 
 ```sh
-TAG=0.40.0   # the current release, or the tag in the adopter repo's parity/duet-tools.ref
+TAG=0.40.1   # the current release, or the tag in the adopter repo's parity/duet-tools.ref
 BASE=https://github.com/modaal-agent/duet-tools/releases/download/$TAG
 curl -fsSLO $BASE/duet-macos-arm64.zip
 curl -fsSLO $BASE/duet-macos-arm64.zip.sha256
 shasum -a 256 -c duet-macos-arm64.zip.sha256
 unzip duet-macos-arm64.zip     # a bare 'duet' executable
-./duet version                 # expect: duet 0.40.0
+./duet version                 # expect: duet 0.40.1
 ```
 
 Put it on `PATH`, or point `DUET_BIN` at it — an adopter repo's `tools/duet`
@@ -225,8 +225,12 @@ duet version             # the toolchain version, matching the release tag; work
   layouts (one app at `layout` 1), each with its `targets`: a target has its
   app's template (a variant's base app's), an app carrying `migration` holds
   its targets out of the shape and platform rows, a layout-1 app's iOS spec
-  is under its `settings.ios.xcodegenRoot`, else `src-ios/App`, and no app
-  needs `kotlinPackage`; a repo without
+  is under its `settings.ios.xcodegenRoot`, else `src-ios/App`, no app
+  needs `kotlinPackage`, at most one of an app's targets of a platform
+  carries `main: true`, a `main` iOS or watchOS target is one the app's
+  `xcodegen.yml` declares, an Android target's `module` is a project the
+  Gradle settings file includes, and `flavor` sits on Android targets only;
+  a repo without
   `.modaal/project.json` declares no targets, and that row reports
   nothing), plus the worker-isolation lint — a `Working` conformer (direct,
   via a refining protocol, or via a superclass) declared

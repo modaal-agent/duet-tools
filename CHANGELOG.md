@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.40.1 — 2026-12-02
+
+### Added — `doctor` checks `main`, `module` and `flavor` on target rows at `schema` 2
+
+In a `.modaal/project.json` with `"schema": "modaal.project/2.<minor>"`:
+
+- a target's `main` is `true` when present, and at most one of an app's
+  targets of one platform carries it;
+- a `main` iOS or watchOS target is one the app's `xcodegen.yml` declares
+  (a variant's base app's spec at `layout` 2, the spec under
+  `settings.ios.xcodegenRoot`, else `src-ios/App`, at `layout` 1);
+- an Android target's `module`, when present, is a Gradle project path the
+  settings file includes: `settings.gradle.kts` or `settings.gradle` at the
+  repository root at `layout` 2, under `src-kmp/` or else `src-android/` at
+  `layout` 1. `include(":a")`, `include(":a", ":b")` and `include ':a'` are
+  read, and `app` and `:app` name one project;
+- `module` is a non-empty string, and `flavor` is a non-empty string on an
+  Android target only.
+
+A spec or settings file that is absent, or that this reader cannot follow
+(no block-style `targets:`, no `include`), gives no finding. An app whose
+template is another toolchain's gets the key rows and no row that reads its
+files.
+
+### Adopting
+
+**No change to the tree is required** to move `parity/duet-tools.ref` to
+0.40.1: no generated file, fixture or other committed output changes. What a
+tree can meet:
+
+- `doctor` reports two `main` targets of one platform in one app, a `main`
+  value other than `true`, a `main` iOS or watchOS target its spec does not
+  declare, an Android target's `module` the settings file does not include,
+  and a `flavor` on a target of another platform. Correct the declaration,
+  or the spec or settings file it disagrees with.
+
 ## 0.40.0 — 2026-12-01
 
 ### Added — `doctor` reads `.modaal/project.json` at `schema` 2

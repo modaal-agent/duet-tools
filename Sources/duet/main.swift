@@ -251,7 +251,12 @@ let usage = """
         and one with no features derives neither. A template outside the
         duet- namespace is another toolchain's: its app and targets get no
         row. A file with "schema": "modaal.project/2.<minor>" lists its
-        targets under its apps, and a target has its app's template. A repo
+        targets under its apps, and a target has its app's template; at
+        most one of an app's targets of a platform carries "main": true,
+        a main iOS or watchOS target is one the app's xcodegen.yml
+        declares, an Android target's "module" is a project the Gradle
+        settings file includes, and "flavor" sits on Android targets
+        only. A repo
         without .modaal/project.json declares no targets, and Row 1 reports
         nothing.
         Row 2: the worker-isolation lint — a Working conformer (direct,
