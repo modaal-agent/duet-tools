@@ -124,6 +124,10 @@ enum Doctor {
     /// shapes; with neither it has no features yet.
     var swiftShaped: Bool
     var fileExists: (String) -> Bool
+    /// A file's text by its path relative to the repo root; nil when the
+    /// file is absent or not UTF-8. The rows that read a spec's target names
+    /// or the Gradle settings file's includes give no finding on nil.
+    var readFile: (String) -> String? = { _ in nil }
   }
 
   /// Findings for the declaration layer. `projectJSON` is the raw file
@@ -370,6 +374,120 @@ enum Doctor {
     return findings
   }
 
+  // MARK: - [declarations] target keys at `schema` 2
+
+  /// A JSON `true`: a boolean, not the number 1.
+  static func isTrue(_ value: Any?) -> Bool {
+    guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return false }
+    return number.boolValue
+  }
+
+  /// The shapes of a target row's `main`, `module` and `flavor`: `main` is
+  /// `true` when present, `module` a non-empty string, and `flavor` a
+  /// non-empty string on an Android target only.
+  static func targetKeyFindings(name: String, entry: [String: Any], platform: String) -> [String] {
+    let file = ".modaal/project.json"
+    var findings: [String] = []
+    if let value = entry["main"], !isTrue(value) {
+      findings.append("[declarations] \(file): target '\(name)': `main` is not `true`")
+    }
+    if let value = entry["module"], ((value as? String)?.isEmpty ?? true) {
+      findings.append("[declarations] \(file): target '\(name)': `module` is not a non-empty string")
+    }
+    if let value = entry["flavor"] {
+      if (value as? String)?.isEmpty ?? true {
+        findings.append("[declarations] \(file): target '\(name)': `flavor` is not a non-empty string")
+      } else if !platform.isEmpty, platform.lowercased() != "android" {
+        findings.append(
+          "[declarations] \(file): target '\(name)': `flavor` on a platform '\(platform)' target "
+            + "— a flavor names an Android product flavor")
+      }
+    }
+    return findings
+  }
+
+  /// The target names an `xcodegen.yml` declares: the keys one level under
+  /// its top-level `targets:`. Nil when the spec has no block-style
+  /// `targets:` with at least one key, so a spec this reader cannot follow
+  /// gives no finding.
+  static func specTargetNames(_ text: String) -> Set<String>? {
+    var names: Set<String> = []
+    var inTargets = false
+    var keyIndent: Int?
+    for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
+      let line = String(raw)
+      let trimmed = line.trimmingCharacters(in: .whitespaces)
+      if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+      let indent = line.prefix { $0 == " " }.count
+      if indent == 0 {
+        inTargets = line.range(of: #"^targets:\s*(#.*)?$"#, options: .regularExpression) != nil
+        continue
+      }
+      guard inTargets else { continue }
+      if keyIndent == nil { keyIndent = indent }
+      guard indent == keyIndent, let colon = trimmed.firstIndex(of: ":") else { continue }
+      var key = String(trimmed[..<colon]).trimmingCharacters(in: .whitespaces)
+      if key.count >= 2, let first = key.first, first == "\"" || first == "'", key.last == first {
+        key = String(key.dropFirst().dropLast())
+      }
+      if !key.isEmpty { names.insert(key) }
+    }
+    return names.isEmpty ? nil : names
+  }
+
+  /// A Gradle project path with its leading colon: `app` and `:app` are one.
+  static func gradlePath(_ module: String) -> String {
+    let trimmed = module.trimmingCharacters(in: .whitespaces)
+    return trimmed.hasPrefix(":") ? trimmed : ":" + trimmed
+  }
+
+  /// The project paths a Gradle settings file includes: each argument of
+  /// `include(":a")`, `include(":a", ":b")` and `include ':a'`, line comments
+  /// removed. Empty when the file includes nothing this reader follows.
+  static func gradleIncludes(_ text: String) -> Set<String> {
+    let stripped = text.split(separator: "\n", omittingEmptySubsequences: false)
+      .map { line -> Substring in
+        if let slash = line.range(of: "//") { return line[..<slash.lowerBound] }
+        return line
+      }
+      .joined(separator: "\n")
+    let ns = stripped as NSString
+    let whole = NSRange(location: 0, length: ns.length)
+    var arguments: [String] = []
+    for pattern in [#"\binclude\s*\(([^)]*)\)"#, #"\binclude[ \t]+((?:["'][^"'\n]+["'][ \t]*,?[ \t]*)+)"#] {
+      let regex = try! NSRegularExpression(pattern: pattern)
+      for match in regex.matches(in: stripped, range: whole) {
+        arguments.append(ns.substring(with: match.range(at: 1)))
+      }
+    }
+    let quoted = try! NSRegularExpression(pattern: #"["']([^"']+)["']"#)
+    var paths: Set<String> = []
+    for argument in arguments {
+      let range = NSRange(location: 0, length: (argument as NSString).length)
+      for match in quoted.matches(in: argument, range: range) {
+        paths.insert(gradlePath((argument as NSString).substring(with: match.range(at: 1))))
+      }
+    }
+    return paths
+  }
+
+  /// The Gradle settings file at the record's Gradle root and its includes:
+  /// the repository root at `layout` 2, `src-kmp/` else `src-android/` at
+  /// `layout` 1. Nil when no settings file is readable or it includes
+  /// nothing this reader follows.
+  static func gradleSettings(layout: Int, geometry: Geometry) -> (file: String, includes: Set<String>)? {
+    let roots = layout == 2 ? [""] : ["src-kmp/", "src-android/"]
+    for root in roots {
+      for name in ["settings.gradle.kts", "settings.gradle"] {
+        let file = root + name
+        guard let text = geometry.readFile(file) else { continue }
+        let includes = gradleIncludes(text)
+        return includes.isEmpty ? nil : (file, includes)
+      }
+    }
+    return nil
+  }
+
   // MARK: - [declarations] shared rows
 
   /// The `schema` value's prefix, and the major version this toolchain models.
@@ -544,6 +662,11 @@ enum Doctor {
     let mixedShapes = shapes.count > 1
     let singleLane = geometry.kotlinShaped != geometry.swiftShaped
 
+    // The Gradle settings file's includes, read once: the repository root at
+    // `layout` 2, `src-kmp/` (else `src-android/`) at `layout` 1.
+    let settings = gradleSettings(layout: layout, geometry: geometry)
+    var specTargets: [String: Set<String>?] = [:]
+
     var owners: [String: String] = [:]
     for id in apps.keys.sorted() {
       guard let targets = apps[id]?["targets"] as? [String: Any] else { continue }
@@ -557,6 +680,10 @@ enum Doctor {
         let root = (settings?["ios"] as? [String: Any])?["xcodegenRoot"] as? String
         spec = "\(root ?? "src-ios/App")/xcodegen.yml"
       }
+      // Another toolchain's app gets the key rows below and no row that
+      // reads its files, as it gets no shape, platform or iOS spec row.
+      let modeled = template(id).map { knownTemplates.contains($0) } ?? false
+      var mains: [String: [String]] = [:]
       for name in targets.keys.sorted() {
         if let owner = owners[name] {
           findings.append(
@@ -572,12 +699,41 @@ enum Doctor {
         if platform.isEmpty {
           findings.append("[declarations] \(file): target '\(name)' declares no `platform`")
         }
+        findings += targetKeyFindings(name: name, entry: entry, platform: platform)
+        if isTrue(entry["main"]), !platform.isEmpty {
+          mains[platform, default: []].append(name)
+          if modeled, ["ios", "watchos"].contains(platform.lowercased()) {
+            if specTargets[spec] == nil {
+              specTargets[spec] = geometry.readFile(spec).flatMap(specTargetNames)
+            }
+            if let declared = specTargets[spec] ?? nil, !declared.contains(name) {
+              findings.append(
+                "[declarations] target '\(name)' carries `main` but \(spec) declares no target '\(name)'")
+            }
+          }
+        }
+        if modeled, platform.lowercased() == "android", let module = entry["module"] as? String,
+          let settings, !module.isEmpty
+        {
+          let path = gradlePath(module)
+          if !settings.includes.contains(path) {
+            findings.append(
+              "[declarations] target '\(name)': `module` '\(path)' is not included by \(settings.file)")
+          }
+        }
         guard let template = template(id), knownTemplates.contains(template) else { continue }
         // A crossing app's targets are its migration's own: the target it
         // grafted has the destination's shape before the app's template moves.
         findings += modeledTargetFindings(
           name: name, template: template, platform: platform, spec: spec,
           answerable: singleLane && !crossing && !mixedShapes, arms: !crossing, geometry: geometry)
+      }
+      for platform in mains.keys.sorted() {
+        guard let rows = mains[platform], rows.count > 1 else { continue }
+        findings.append(
+          "[declarations] \(file): app '\(id)': targets "
+            + rows.map { "'\($0)'" }.joined(separator: ", ")
+            + " each carry `main` for platform '\(platform)' — an app has one main target per platform")
       }
     }
 
@@ -850,6 +1006,9 @@ enum Doctor {
       fileExists: { relative in
         FileManager.default.fileExists(
           atPath: repo.root.appendingPathComponent(relative).path)
+      },
+      readFile: { relative in
+        try? String(contentsOf: repo.root.appendingPathComponent(relative), encoding: .utf8)
       })
     let declarationRows = declarationFindings(projectJSON: projectJSON, geometry: geometry)
 

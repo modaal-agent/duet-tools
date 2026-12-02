@@ -720,6 +720,177 @@ final class DoctorTests: XCTestCase {
       Doctor.declarationFindings(projectJSON: json(crossing), geometry: geometry(kotlinShaped: true)), [])
   }
 
+  // MARK: - [declarations] target keys at `schema` 2
+
+  /// The schema-2 record with `main` on each app's product targets, a
+  /// `module` and `flavor` on each Android target, a widget beside Atlas's
+  /// app target, and the files the rows read.
+  private static let mainRecord = """
+    {
+      "schema": "modaal.project/2.0",
+      "layout": 2,
+      "name": "Suite",
+      "apps": {
+        "atlas": {"name": "Atlas", "template": "duet-kmp",
+          "targets": {"Atlas": {"platform": "iOS", "main": true}, "AtlasWidgets": {"platform": "iOS"},
+            "AtlasAndroid": {"platform": "Android", "main": true, "module": ":apps:atlas:android", "flavor": "atlas"}}},
+        "atlaslite": {"name": "AtlasLite", "variantOf": "atlas",
+          "targets": {"AtlasLite": {"platform": "iOS", "main": true},
+            "AtlasLiteAndroid": {"platform": "Android", "main": true, "module": ":apps:atlas:android", "flavor": "atlaslite"}}},
+        "game": {"name": "Game", "template": "studio-game-ios", "targets": {"Game": {"platform": "iOS", "main": true}}}
+      }
+    }
+    """
+
+  private static let atlasSpec = """
+    name: Atlas
+    # The app and its widget.
+    targets:
+      Atlas:
+        type: application
+        platform: iOS
+      "AtlasWidgets":
+        type: app-extension
+      AtlasLite:
+        type: application
+    schemes:
+      Atlas:
+        build:
+          targets:
+            Atlas: all
+    """
+
+  private static let mainFiles: [String: String] = [
+    "apps/atlas/ios/xcodegen.yml": DoctorTests.atlasSpec,
+    "settings.gradle.kts": """
+      include(":shared:core:theming")
+      include(
+        ":apps:atlas:core",
+        ":apps:atlas:android",
+      )
+      // include(":apps:gone:android")
+      """,
+    "apps/atlas/core/build.gradle.kts": "", "apps/atlas/android/build.gradle.kts": "",
+  ]
+
+  private func keyFindings(_ text: String = DoctorTests.mainRecord, files: [String: String] = DoctorTests.mainFiles)
+    -> [String]
+  {
+    Doctor.declarationFindings(
+      projectJSON: json(text),
+      geometry: Doctor.Geometry(
+        kotlinShaped: true, swiftShaped: false,
+        fileExists: { files[$0] != nil }, readFile: { files[$0] }))
+  }
+
+  func testARecordsMainModuleAndFlavorKeysPass() {
+    XCTAssertEqual(keyFindings(), [])
+  }
+
+  func testAnAppHasOneMainTargetPerPlatform() {
+    let two = DoctorTests.mainRecord.replacingOccurrences(
+      of: #""AtlasWidgets": {"platform": "iOS"}"#, with: #""AtlasWidgets": {"platform": "iOS", "main": true}"#)
+    XCTAssertEqual(
+      keyFindings(two),
+      [
+        "[declarations] .modaal/project.json: app 'atlas': targets 'Atlas', 'AtlasWidgets' each carry `main` "
+          + "for platform 'iOS' — an app has one main target per platform"
+      ])
+  }
+
+  func testMainIsTrueWhenPresent() {
+    for value in ["false", "1", #""yes""#] {
+      let other = DoctorTests.mainRecord.replacingOccurrences(
+        of: #""AtlasWidgets": {"platform": "iOS"}"#, with: #""AtlasWidgets": {"platform": "iOS", "main": \#(value)}"#)
+      XCTAssertEqual(
+        keyFindings(other), ["[declarations] .modaal/project.json: target 'AtlasWidgets': `main` is not `true`"],
+        value)
+    }
+  }
+
+  func testAFlavorSitsOnAnAndroidTargetOnly() {
+    let ios = DoctorTests.mainRecord.replacingOccurrences(
+      of: #""AtlasWidgets": {"platform": "iOS"}"#, with: #""AtlasWidgets": {"platform": "iOS", "flavor": "atlas"}"#)
+    XCTAssertEqual(
+      keyFindings(ios),
+      [
+        "[declarations] .modaal/project.json: target 'AtlasWidgets': `flavor` on a platform 'iOS' target "
+          + "— a flavor names an Android product flavor"
+      ])
+    let empty = DoctorTests.mainRecord.replacingOccurrences(of: #""flavor": "atlas""#, with: #""flavor": """#)
+    XCTAssertEqual(
+      keyFindings(empty), ["[declarations] .modaal/project.json: target 'AtlasAndroid': `flavor` is not a non-empty string"])
+  }
+
+  func testAMainAppleTargetIsOneItsAppsSpecDeclares() {
+    // A variant's main target is in its base app's spec.
+    let renamed = DoctorTests.mainRecord.replacingOccurrences(
+      of: #""AtlasLite": {"platform": "iOS", "main": true}"#, with: #""AtlasLitePhone": {"platform": "iOS", "main": true}"#)
+    XCTAssertEqual(
+      keyFindings(renamed),
+      ["[declarations] target 'AtlasLitePhone' carries `main` but apps/atlas/ios/xcodegen.yml declares no target 'AtlasLitePhone'"])
+    // A target without `main` is not asked, and another toolchain's app's
+    // files are not read.
+    let unmarked = DoctorTests.mainRecord.replacingOccurrences(
+      of: #""AtlasWidgets": {"platform": "iOS"}"#, with: #""AtlasExtra": {"platform": "iOS"}"#)
+    XCTAssertEqual(keyFindings(unmarked), [])
+  }
+
+  func testALayout1MainTargetIsOneTheAppsRootSpecDeclares() {
+    let record = """
+      {"schema": "modaal.project/2.0", "layout": 1, "name": "Mini",
+       "apps": {"mini": {"template": "duet-kmp", "settings": {"ios": {"xcodegenRoot": "ios/App"}},
+         "targets": {"MiniPhone": {"platform": "iOS", "main": true},
+           "MiniAndroid": {"platform": "Android", "main": true, "module": ":app"}}}}}
+      """
+    let files = [
+      "ios/App/xcodegen.yml": "targets:\n    Mini:\n        type: application\n",
+      "src-kmp/settings.gradle": "include ':app', ':theming-compose'\n",
+    ]
+    XCTAssertEqual(
+      keyFindings(record, files: files),
+      ["[declarations] target 'MiniPhone' carries `main` but ios/App/xcodegen.yml declares no target 'MiniPhone'"])
+    let android = record.replacingOccurrences(of: #""module": ":app""#, with: #""module": "android""#)
+    XCTAssertEqual(
+      keyFindings(android, files: files),
+      [
+        "[declarations] target 'MiniAndroid': `module` ':android' is not included by src-kmp/settings.gradle",
+        "[declarations] target 'MiniPhone' carries `main` but ios/App/xcodegen.yml declares no target 'MiniPhone'",
+      ])
+  }
+
+  func testAnAndroidTargetsModuleIsOneTheSettingsFileIncludes() {
+    let gone = DoctorTests.mainRecord.replacingOccurrences(
+      of: #""module": ":apps:atlas:android", "flavor": "atlaslite""#,
+      with: #""module": ":apps:gone:android", "flavor": "atlaslite""#)
+    XCTAssertEqual(
+      keyFindings(gone),
+      ["[declarations] target 'AtlasLiteAndroid': `module` ':apps:gone:android' is not included by settings.gradle.kts"])
+    // Without the leading colon the path is the same project.
+    let bare = DoctorTests.mainRecord.replacingOccurrences(of: #"":apps:atlas:android""#, with: #""apps:atlas:android""#)
+    XCTAssertEqual(keyFindings(bare), [])
+    let empty = DoctorTests.mainRecord.replacingOccurrences(
+      of: #""module": ":apps:atlas:android", "flavor": "atlas""#, with: #""module": "", "flavor": "atlas""#)
+    XCTAssertEqual(
+      keyFindings(empty), ["[declarations] .modaal/project.json: target 'AtlasAndroid': `module` is not a non-empty string"])
+  }
+
+  func testTheFileRowsGiveNoFindingWithoutTheirFiles() {
+    let renamed = DoctorTests.mainRecord
+      .replacingOccurrences(
+        of: #""AtlasLite": {"platform": "iOS", "main": true}"#,
+        with: #""AtlasLitePhone": {"platform": "iOS", "main": true}"#)
+      .replacingOccurrences(of: #"":apps:atlas:android", "flavor": "atlaslite""#, with: #"":apps:gone:android", "flavor": "atlaslite""#)
+    // No spec text and no settings file: the spec's presence row still runs.
+    var files = DoctorTests.mainFiles
+    files["apps/atlas/ios/xcodegen.yml"] = "name: Atlas\ntargets: {Atlas: {type: application}}\n"
+    files["settings.gradle.kts"] = nil
+    XCTAssertEqual(keyFindings(renamed, files: files), [])
+    // A target with no `module` is not asked.
+    let unmoduled = DoctorTests.mainRecord.replacingOccurrences(of: #", "module": ":apps:atlas:android", "flavor": "atlas""#, with: "")
+    XCTAssertEqual(keyFindings(unmoduled), [])
+  }
+
   // MARK: - [declarations] on a twins tree
 
   /// The doctor verb end to end on a copy of a mini tree: the declaration rows
